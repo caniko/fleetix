@@ -52,15 +52,18 @@ Maintain separate implementation and target status until all of these gates pass
 
 ## Construction policy upgrades
 
-The optional build-train runtime keeps protocol and journal version 2. Its policy
-is an immutable execution/admission identity, not a setting that can be updated
-under queued work. The coordinator is crash-only: a journal is a cache of
-scheduling state bound to one policy, and Nix already deduplicates store outputs.
+The optional build-train runtime keeps wire protocol version 2 and on-disk
+journal version 3 (`train.json` snapshot + epoch-tagged `train.wal` and
+`train.wal.commit`). Its policy is an immutable execution/admission identity,
+not a setting that can be updated under queued work. The coordinator is
+crash-only: a journal is a cache of scheduling state bound to one policy, and
+Nix already deduplicates store outputs.
 
-Startup with another protocol version, policy or aging value, an unparsable
-journal, or an interrupted handover marker logs one line naming the old version,
-policy, request count and fence, then removes the journal, marker, `archive/` and
-legacy `rollovers/`. It starts an empty train and prunes every coordinator-owned
+Startup with another journal version (including v2), policy or aging value, an
+unparsable journal, or an interrupted handover marker logs one line naming the
+old version, policy, request count and fence, then removes `train.json`,
+`train.wal`, `train.wal.commit`, `rollover.json`, `archive/` and legacy
+`rollovers/`. It starts an empty train and prunes every coordinator-owned
 request/output GC root the fresh journal does not own. Caller-owned `attempts/`
 roots and `preparation/` are untouched. A policy change therefore needs only an
 ordinary unit restart; no drain, fence token, snapshot or offline handover exists.

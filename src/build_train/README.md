@@ -18,12 +18,13 @@ backend; consumers retain fleet policy and deployment stages.
   `Admit` follows the caller's live safety stages. `Submit` is the combined API
   for callers that have already passed admission.
 - Intake reserves its exact identity and activation order durably before planning.
-  Protocol/journal version 2 prevents older coordinators from interpreting held
-  unprepared requests as fully planned work. A journal from another version,
-  policy or aging value, or one which cannot be parsed, is discarded at startup
-  with its history; the journal is a cache of scheduling state and Nix already
-  deduplicates store outputs. Dedicated bounded planners leave completions and
-  control commands responsive. Planning deadlines fail only that request; a tardy
+  Wire protocol version 2 stays compatible with existing clients, while on-disk
+  journal version 3 (`train.json` + epoch-tagged WAL) prevents older
+  coordinators from reading WAL-backed snapshots without replaying deltas. A
+  journal from another journal version (including v2), policy or aging value, or
+  one which cannot be parsed, is discarded at startup with its history; the
+  journal is a cache of scheduling state and Nix already deduplicates store
+  outputs. Dedicated bounded planners leave completions and control commands responsive. Planning deadlines fail only that request; a tardy
   planner retains its slot and roots until it exits. Retry then returns the
   request to held admission.
 - Requests and replies fit a one-MiB frame. Planning rejects root-output evidence

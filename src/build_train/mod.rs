@@ -20,10 +20,13 @@ pub mod native;
 #[cfg(all(unix, feature = "build-train-cli"))]
 pub mod cli;
 
-/// Version of the durable state and coordinator protocol. Version 2 introduces
-/// unprepared durable requests and archives; version 1 coordinators must never
-/// interpret these requests as complete graph intake.
+/// Version of the coordinator wire protocol and retirement archives.
 pub const VERSION: u32 = 2;
+
+/// Version of the persisted on-disk snapshot (`train.json` + WAL).
+/// Kept distinct from wire [`VERSION`] so an older version-2 coordinator cannot
+/// roll back onto a snapshot whose durable failures or receipts live in `train.wal`.
+pub const JOURNAL_VERSION: u32 = 3;
 
 /// Exact backend derivation and named output, never a package name or revision.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -76,6 +79,20 @@ pub struct Definition {
 
 /// Full static output graph. Restore nodes prune their build-only dependencies.
 pub type Graph = BTreeMap<Goal, Definition>;
+
+fn execution_goals(roots: &BTreeSet<Goal>, graph: &Graph) -> BTreeSet<Goal> {
+    let mut selected = BTreeSet::new();
+    let mut todo: Vec<_> = roots.iter().cloned().collect();
+    while let Some(goal) = todo.pop() {
+        let Some(definition) = graph.get(&goal) else {
+            continue;
+        };
+        if selected.insert(goal) && definition.operation == Operation::Build {
+            todo.extend(definition.dependencies.iter().cloned());
+        }
+    }
+    selected
+}
 
 /// Request-scoped identity. Adding train membership never rewrites an attempt ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,12 +216,16 @@ pub struct Train {
     sequence: u64,
     dispatch_serial: u64,
     latest_activation: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    planned_requests: BTreeSet<String>,
+    #[serde(default)]
+    wal_epoch: u64,
 }
 
 impl Train {
     pub fn new(policy: String, aging_seconds: u64) -> Self {
         Self {
-            version: VERSION,
+            version: JOURNAL_VERSION,
             policy,
             requests: BTreeMap::new(),
             nodes: BTreeMap::new(),
@@ -213,6 +234,8 @@ impl Train {
             sequence: 0,
             dispatch_serial: 0,
             latest_activation: BTreeMap::new(),
+            planned_requests: BTreeSet::new(),
+            wal_epoch: 0,
         }
     }
 
@@ -267,8 +290,13 @@ impl Train {
         }
         for (goal, definition) in &graph {
             if let Some(previous) = self.nodes.get(goal) {
+                let pruned = |def: &Definition| {
+                    def.operation == Operation::Restore && def.dependencies.is_empty()
+                };
                 if previous.definition.output_path != definition.output_path
-                    || previous.definition.dependencies != definition.dependencies
+                    || (previous.definition.dependencies != definition.dependencies
+                        && !pruned(&previous.definition)
+                        && !pruned(definition))
                 {
                     return Err(format!("conflicting backend evidence for {goal}"));
                 }
@@ -277,18 +305,18 @@ impl Train {
         // A full derivation graph includes outputs that this request will never
         // need: cached parents prune source dependencies and siblings may be
         // unselected. Their dry-run classification cannot alter another request.
-        let mut selected = BTreeSet::new();
-        let mut todo: Vec<_> = request.roots.iter().cloned().collect();
-        while let Some(goal) = todo.pop() {
-            if selected.insert(goal.clone()) && graph[&goal].operation == Operation::Build {
-                todo.extend(graph[&goal].dependencies.iter().cloned());
-            }
-        }
+        let selected = execution_goals(&request.roots, &graph);
         let previously_needed: BTreeSet<_> = self
             .requests
-            .values()
-            .filter(|record| record.prepared && !record.cancelled)
-            .flat_map(|record| self.needed(&record.request.roots))
+            .iter()
+            .filter(|(id, record)| {
+                !record.cancelled
+                    && (record.prepared
+                        || (*id != &request.attempt
+                            && self.planned_requests.contains(*id)
+                            && record.preparation_error.is_none()))
+            })
+            .flat_map(|(_, record)| self.needed(&record.request.roots))
             .collect();
         let attempt = request.attempt.clone();
         self.register(request, true)?;
@@ -302,6 +330,14 @@ impl Train {
                     // New substitutes may prune required builds; source work may
                     // replace only an unused plan, never a promised restoration.
                     if node.state == NodeState::Pending && may_replan {
+                        if definition.operation == Operation::Build
+                            && node.definition.operation == Operation::Restore
+                            && node.definition.dependencies.is_empty()
+                        {
+                            node.definition
+                                .dependencies
+                                .clone_from(&definition.dependencies);
+                        }
                         node.definition.operation = definition.operation;
                     }
                 })
@@ -318,6 +354,7 @@ impl Train {
         record.prepared = true;
         record.preparation_error = None;
         record.updated_at = now;
+        self.planned_requests.insert(attempt);
         Ok(())
     }
 
@@ -367,7 +404,8 @@ impl Train {
             return Err("request still owns running work".into());
         }
         let record = self.requests.remove(attempt).ok_or("unknown request")?;
-        let retained: BTreeSet<_> = self
+        self.planned_requests.remove(attempt);
+        let mut retained: BTreeSet<_> = self
             .requests
             .keys()
             .map(|id| self.retained_graph(id))
@@ -375,9 +413,34 @@ impl Train {
             .into_iter()
             .flat_map(BTreeMap::into_keys)
             .collect();
-        self.nodes.retain(|goal, node| {
-            retained.contains(goal) || matches!(node.state, NodeState::Running { .. })
-        });
+        let builders: BTreeSet<_> = self
+            .nodes
+            .iter()
+            .filter(|(goal, node)| {
+                node.definition.operation == Operation::Build
+                    && (retained.contains(*goal) || matches!(node.state, NodeState::Running { .. }))
+            })
+            .map(|(goal, _)| goal.derivation.clone())
+            .collect();
+        // Archive only the retiring request's evidence, but keep sibling
+        // reservations (and their evidence) for remaining or interrupted builds.
+        let mut todo: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(goal, node)| {
+                builders.contains(&goal.derivation)
+                    || matches!(node.state, NodeState::Running { .. })
+            })
+            .map(|(goal, _)| goal.clone())
+            .collect();
+        while let Some(goal) = todo.pop() {
+            if retained.insert(goal.clone()) {
+                if let Some(node) = self.nodes.get(&goal) {
+                    todo.extend(node.definition.dependencies.iter().cloned());
+                }
+            }
+        }
+        self.nodes.retain(|goal, _| retained.contains(goal));
         Ok(record)
     }
 
@@ -449,6 +512,9 @@ impl Train {
         record.cancelled = false;
         record.admitted = false;
         record.preparation_error = None;
+        if !prepared {
+            self.planned_requests.remove(attempt);
+        }
         Ok(())
     }
 
@@ -598,6 +664,14 @@ impl Train {
     }
 
     pub fn finish(&mut self, dispatch: &Dispatch, result: Result<(), String>) {
+        self.finish_with_failures(dispatch, result);
+    }
+
+    fn finish_with_failures(
+        &mut self,
+        dispatch: &Dispatch,
+        result: Result<(), String>,
+    ) -> Vec<(String, String)> {
         let mut failed = false;
         if let Some(node) = self.nodes.get_mut(&dispatch.goal) {
             if node.state
@@ -610,14 +684,15 @@ impl Train {
             }
         }
         if failed {
-            self.capture_failures();
+            return self.capture_failures();
         }
+        Vec::new()
     }
 
     // Capture request outcomes before store evidence or shared-node retries can
     // replace a failure. The existing version-2 request-error field keeps this
     // compatible with legacy journals and is cleared only by that request's retry.
-    fn capture_failures(&mut self) {
+    fn capture_failures(&mut self) -> Vec<(String, String)> {
         let failures: Vec<_> = self
             .requests
             .iter()
@@ -627,11 +702,12 @@ impl Train {
                 _ => None,
             })
             .collect();
-        for (id, error) in failures {
-            if let Some(record) = self.requests.get_mut(&id) {
-                record.preparation_error = Some(error);
+        for (id, error) in &failures {
+            if let Some(record) = self.requests.get_mut(id) {
+                record.preparation_error = Some(error.clone());
             }
         }
+        failures
     }
 
     /// Store evidence replaces interrupted receipts, including vanished complete outputs.

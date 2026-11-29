@@ -417,6 +417,62 @@ fn cached_parent_prunes_source_builds_and_their_failures() {
 }
 
 #[test]
+fn pruned_restore_joins_build_only_when_backend_evidence_agrees() {
+    let mut train = Train::new("policy".into(), 60);
+    let restore = request("restore", "atlas", "output");
+    let mut pruned = graph(&[("output", &[])]);
+    pruned.get_mut(&goal("output")).unwrap().operation = Operation::Restore;
+    train.submit(restore, pruned.clone(), 0).unwrap();
+
+    let mut build = graph(&[("output", &["input"]), ("input", &[])]);
+    let sibling = Goal {
+        output: "dev".into(),
+        ..goal("output")
+    };
+    let mut sibling_definition = build[&goal("output")].clone();
+    sibling_definition.output_path.push_str("-dev");
+    build.insert(sibling.clone(), sibling_definition);
+    train
+        .submit(request("build", "murph", "output"), build.clone(), 0)
+        .unwrap();
+    assert_eq!(
+        train.nodes[&goal("output")].definition.operation,
+        Operation::Restore
+    );
+    train.cancel("restore").unwrap();
+    train.cancel("build").unwrap();
+    train
+        .submit(request("replan", "atlas", "output"), build.clone(), 0)
+        .unwrap();
+    assert_eq!(
+        train.nodes[&goal("output")].definition,
+        build[&goal("output")]
+    );
+    train.retire("restore").unwrap();
+    assert!(train.nodes.contains_key(&sibling));
+    assert!(
+        !train
+            .retained_graph("replan")
+            .unwrap()
+            .contains_key(&sibling)
+    );
+    assert_eq!(train.dispatch(0).unwrap().unwrap().goal, goal("input"));
+
+    let conflicting = graph(&[("output", &["other"]), ("other", &[])]);
+    assert!(
+        train
+            .submit(request("conflict", "atlas", "output"), conflicting, 0)
+            .is_err()
+    );
+    pruned.get_mut(&goal("output")).unwrap().output_path = "/store/conflict".into();
+    assert!(
+        train
+            .submit(request("path-conflict", "atlas", "output"), pruned, 0)
+            .is_err()
+    );
+}
+
+#[test]
 fn cached_outputs_do_not_bypass_live_activation_admission() {
     let mut train = Train::new("p".into(), 10);
     train
@@ -713,4 +769,203 @@ fn auto_healing_cancels_superseded_expires_held_retires_terminal_and_requeues_ca
     assert!(train.fence.is_some());
     train.cancel("new").unwrap();
     assert!(train.fence.is_none());
+}
+
+#[test]
+fn unprepared_request_can_replan_its_own_restore_after_retry_or_restart() {
+    let mut train = Train::new("policy".into(), 60);
+    let req = request("a", "atlas", "app");
+    let restore_plan = Graph::from([(
+        goal("app"),
+        Definition {
+            output_path: "/store/app".into(),
+            dependencies: BTreeSet::new(),
+            operation: Operation::Restore,
+        },
+    )]);
+    let build_plan = Graph::from([
+        (
+            goal("app"),
+            Definition {
+                output_path: "/store/app".into(),
+                dependencies: BTreeSet::from([goal("dep")]),
+                operation: Operation::Build,
+            },
+        ),
+        (
+            goal("dep"),
+            Definition {
+                output_path: "/store/dep".into(),
+                dependencies: BTreeSet::new(),
+                operation: Operation::Build,
+            },
+        ),
+    ]);
+
+    // 1. Simulate restart during retention: `a` submitted a Restore plan and is `!prepared`.
+    train.submit(req.clone(), restore_plan.clone(), 1).unwrap();
+    train.requests.get_mut("a").unwrap().prepared = false;
+    // Re-planning `a` itself can upgrade its own pruned Restore to Build.
+    train.submit(req.clone(), build_plan.clone(), 2).unwrap();
+    assert_eq!(
+        train.nodes[&goal("app")].definition.operation,
+        Operation::Build
+    );
+    assert_eq!(
+        train.nodes[&goal("app")].definition.dependencies,
+        BTreeSet::from([goal("dep")])
+    );
+
+    // 2. Simulate failed retention + Retry: stale pre-retry plan clears so both concurrent
+    //    requests and `a`'s own re-plan can upgrade Restore -> Build.
+    let mut retry_train = Train::new("policy".into(), 60);
+    retry_train.submit(req.clone(), restore_plan, 1).unwrap();
+    retry_train.requests.get_mut("a").unwrap().prepared = false;
+    retry_train
+        .preparation_failed("a", "retention failed".into())
+        .unwrap();
+    retry_train.retry("a").unwrap();
+    retry_train.submit(req, build_plan, 2).unwrap();
+    assert_eq!(
+        retry_train.nodes[&goal("app")].definition.operation,
+        Operation::Build
+    );
+    assert_eq!(
+        retry_train.nodes[&goal("app")].definition.dependencies,
+        BTreeSet::from([goal("dep")])
+    );
+}
+
+#[test]
+fn prepared_request_keeps_restore_guarantee_on_duplicate_submit_and_captured_failure() {
+    // 1. Duplicate submit of an already-prepared request must not downgrade its own Restore to Build.
+    let mut train = Train::new("policy".into(), 60);
+    let req_a = request("a", "atlas", "app");
+    let restore_plan = Graph::from([(
+        goal("app"),
+        Definition {
+            output_path: "/store/app".into(),
+            dependencies: BTreeSet::new(),
+            operation: Operation::Restore,
+        },
+    )]);
+    let build_plan = Graph::from([
+        (
+            goal("app"),
+            Definition {
+                output_path: "/store/app".into(),
+                dependencies: BTreeSet::from([goal("dep")]),
+                operation: Operation::Build,
+            },
+        ),
+        (
+            goal("dep"),
+            Definition {
+                output_path: "/store/dep".into(),
+                dependencies: BTreeSet::new(),
+                operation: Operation::Build,
+            },
+        ),
+    ]);
+    train.submit(req_a.clone(), restore_plan, 1).unwrap();
+    train.submit(req_a, build_plan, 2).unwrap();
+    assert_eq!(
+        train.nodes[&goal("app")].definition.operation,
+        Operation::Restore
+    );
+    assert!(train.nodes[&goal("app")].definition.dependencies.is_empty());
+
+    // 2. A prepared request with a captured failure (from another request retrying a failed
+    //    shared dependency) keeps its pending Restore protected from other submissions so its
+    //    own subsequent retry still dispatches Restore, never Build.
+    let mut shared_train = Train::new("policy".into(), 60);
+    let a = Request {
+        attempt: "a".into(),
+        target: "atlas".into(),
+        source: "git:a".into(),
+        roots: BTreeSet::from([goal("shared_fail"), goal("keep_restore")]),
+        activates: false,
+    };
+    let c = request("c", "nomad", "shared_fail");
+    let b = request("b", "edge", "keep_restore");
+    let a_graph = Graph::from([
+        (
+            goal("shared_fail"),
+            Definition {
+                output_path: "/store/shared_fail".into(),
+                dependencies: BTreeSet::new(),
+                operation: Operation::Build,
+            },
+        ),
+        (
+            goal("keep_restore"),
+            Definition {
+                output_path: "/store/keep_restore".into(),
+                dependencies: BTreeSet::new(),
+                operation: Operation::Restore,
+            },
+        ),
+    ]);
+    let c_graph = Graph::from([(
+        goal("shared_fail"),
+        Definition {
+            output_path: "/store/shared_fail".into(),
+            dependencies: BTreeSet::new(),
+            operation: Operation::Build,
+        },
+    )]);
+    let b_graph = Graph::from([
+        (
+            goal("keep_restore"),
+            Definition {
+                output_path: "/store/keep_restore".into(),
+                dependencies: BTreeSet::from([goal("src")]),
+                operation: Operation::Build,
+            },
+        ),
+        (
+            goal("src"),
+            Definition {
+                output_path: "/store/src".into(),
+                dependencies: BTreeSet::new(),
+                operation: Operation::Build,
+            },
+        ),
+    ]);
+
+    shared_train.submit(a, a_graph, 1).unwrap();
+    shared_train.submit(c, c_graph, 2).unwrap();
+    // Dispatch and fail `shared_fail` while `keep_restore` stays Pending.
+    let dispatched = shared_train.dispatch(3).unwrap().expect("dispatched goal");
+    assert_eq!(dispatched.goal, goal("shared_fail"));
+    shared_train.finish(&dispatched, Err("boom".into()));
+    // Retrying `c` captures `a`'s failure into `a.preparation_error`.
+    shared_train.retry("c").unwrap();
+    assert!(shared_train.requests["a"].prepared);
+    assert!(shared_train.requests["a"].preparation_error.is_some());
+
+    // `b` submitting a Build plan for `keep_restore` must not convert `a`'s Restore to Build.
+    shared_train.submit(b, b_graph, 5).unwrap();
+    assert_eq!(
+        shared_train.nodes[&goal("keep_restore")]
+            .definition
+            .operation,
+        Operation::Restore
+    );
+    assert!(
+        shared_train.nodes[&goal("keep_restore")]
+            .definition
+            .dependencies
+            .is_empty()
+    );
+
+    // Retrying `a` reuses its prepared graph with `keep_restore` still a Restore.
+    shared_train.retry("a").unwrap();
+    shared_train.admit("a").unwrap();
+    assert_eq!(
+        shared_train.nodes[&goal("keep_restore")]
+            .definition
+            .operation,
+        Operation::Restore
+    );
 }

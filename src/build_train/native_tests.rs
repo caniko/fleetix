@@ -143,6 +143,194 @@ fn archived_ownership_excludes_unused_siblings_and_retains_build_evidence() {
 }
 
 #[test]
+fn native_execution_graph_keeps_build_siblings_but_stops_at_restores() {
+    let goal = |derivation: &str, output: &str| Goal {
+        derivation: derivation.into(),
+        output: output.into(),
+    };
+    let root = goal("root.drv", "out");
+    let sibling = goal("root.drv", "dev");
+    let cached = goal("cached.drv", "out");
+    let hidden = goal("hidden.drv", "out");
+    let graph: Graph = [
+        (&root, Operation::Build, BTreeSet::from([cached.clone()])),
+        (&sibling, Operation::Build, BTreeSet::from([cached.clone()])),
+        (
+            &cached,
+            Operation::Restore,
+            BTreeSet::from([hidden.clone()]),
+        ),
+        (&hidden, Operation::Build, BTreeSet::new()),
+    ]
+    .into_iter()
+    .map(|(goal, operation, dependencies)| {
+        (
+            goal.clone(),
+            Definition {
+                output_path: format!("{}-{}", goal.derivation, goal.output),
+                operation,
+                dependencies,
+            },
+        )
+    })
+    .collect();
+    let selected = execution_graph(&BTreeSet::from([root.clone()]), graph);
+    assert_eq!(
+        selected.keys().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([root, sibling, cached.clone()])
+    );
+    assert!(selected[&cached].dependencies.is_empty());
+}
+
+#[test]
+fn batch_path_info_accepts_both_formats_and_rejects_inexact_evidence() {
+    let paths = ["a".into(), "b".into()];
+    for json in [
+        r#"{"a":{"narSize":42},"b":null}"#,
+        r#"[{"path":"a","narHash":"sha256-test","narSize":42},{"path":"b","valid":false}]"#,
+        r#"[{"path":"a","valid":true,"narSize":42},{"path":"b","valid":false}]"#,
+    ] {
+        assert_eq!(
+            parse_path_info(json.as_bytes(), &paths).unwrap(),
+            BTreeSet::from(["a".into()])
+        );
+    }
+    for json in [
+        r#"{"aa":{}}"#,
+        r#"{"a":true}"#,
+        r#"[{"path":"aa","valid":true}]"#,
+        r#"[{"path":"a","narSize":42}]"#,
+        r#"[{"path":"a"}]"#,
+        "{",
+    ] {
+        assert!(parse_path_info(json.as_bytes(), &paths).is_err(), "{json}");
+    }
+}
+
+#[test]
+fn batch_validation_roots_first_skips_missing_and_falls_back_for_older_nix() {
+    // The fallback checks for a canonical, existing store path before invoking Nix.
+    let Some(path) = std::fs::read_dir("/nix/store")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.split_once('-').is_some_and(|(hash, _)| {
+                        hash.len() == 32
+                            && hash
+                                .bytes()
+                                .all(|c| b"0123456789abcdfghijklmnpqrsvwxyz".contains(&c))
+                    })
+                })
+        })
+    else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut native = service().native;
+    native.gc_roots = temp.path().join("roots");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&native.gc_roots)
+        .unwrap();
+    native.nix = temp.path().join("nix");
+    native.timeout = temp.path().join("timeout");
+    crate::fsutil::install_executable(
+        &native.timeout,
+        "#!/bin/sh\n[ \"$1\" = '--signal=TERM' ] && shift\nshift 2\nexec \"$@\"\n",
+    );
+    let marker = temp.path().join("old-nix");
+    let kill_marker = temp.path().join("kill-nix");
+    let calls = temp.path().join("calls");
+    let root = native
+        .gc_roots
+        .join("outputs")
+        .join(path.file_name().unwrap());
+    crate::fsutil::install_executable(
+        &native.nix,
+        &format!(
+            r#"#!/bin/sh
+for arg do last=$arg; done
+[ "$last" = '{path}' ] && [ "$(readlink '{root}')" = "$last" ] || exit 2
+case " $* " in
+  *" --json "*)
+    echo batch >> '{calls}'
+    if [ -e '{kill_marker}' ]; then kill -KILL $$; fi
+    [ ! -e '{marker}' ] || exit 1
+    printf '%s\n' '{{"{path}":{{}}}}'
+    ;;
+  *) echo single >> '{calls}' ;;
+esac
+"#,
+            path = path.display(),
+            root = root.display(),
+            calls = calls.display(),
+            marker = marker.display(),
+            kill_marker = kill_marker.display()
+        ),
+    );
+    let goal = |output: &str| Goal {
+        derivation: "demo.drv".into(),
+        output: output.into(),
+    };
+    let definition = |path: &Path| Definition {
+        output_path: path.to_str().unwrap().into(),
+        operation: Operation::Restore,
+        dependencies: BTreeSet::new(),
+    };
+    let candidates = Graph::from([
+        (goal("present"), definition(&path)),
+        (goal("missing"), definition(&temp.path().join("missing"))),
+    ]);
+    let backend = NixBackend(native);
+    let expected = BTreeSet::from([goal("present")]);
+    assert_eq!(backend.valid_batch(&candidates, None).unwrap(), expected);
+    // A deadline with <= 5s kill-grace remaining skips Nix and leaves Restores pending.
+    assert!(
+        backend
+            .valid_batch(
+                &candidates,
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(5)),
+            )
+            .unwrap()
+            .is_empty()
+    );
+    // SIGKILL from `timeout` (code() == None) stops bounded pre-validation without failing.
+    std::fs::write(&kill_marker, "").unwrap();
+    assert!(
+        backend
+            .valid_batch(
+                &candidates,
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(20)),
+            )
+            .unwrap()
+            .is_empty()
+    );
+    std::fs::remove_file(&kill_marker).unwrap();
+    std::fs::write(&marker, "").unwrap();
+    // Bounded preparation validation stops on legacy exit-1 instead of falling back per path.
+    assert!(
+        backend
+            .valid_batch(
+                &candidates,
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(20)),
+            )
+            .unwrap()
+            .is_empty()
+    );
+    // Authoritative startup validation (deadline = None) falls back per path.
+    assert_eq!(backend.valid_batch(&candidates, None).unwrap(), expected);
+    assert_eq!(
+        std::fs::read_to_string(calls).unwrap(),
+        "batch\nbatch\nbatch\nbatch\nsingle\n"
+    );
+}
+
+#[test]
 fn invalid_root_identities_never_create_request_namespaces() {
     let temp = tempfile::tempdir().unwrap();
     let mut native = service().native;
