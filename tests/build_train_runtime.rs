@@ -35,6 +35,7 @@ struct TestBackend {
     plan_gate: Condvar,
     release_fails: AtomicBool,
     fail_after_materialize: AtomicBool,
+    fail_before_materialize: AtomicBool,
     released_requests: Mutex<Vec<String>>,
     retained: Mutex<BTreeMap<String, BTreeSet<Goal>>>,
     retain_fails: AtomicBool,
@@ -46,6 +47,9 @@ struct TestBackend {
     initial_retain_fails: AtomicBool,
     pruned: Mutex<Vec<BTreeSet<String>>>,
     reserved: Mutex<Vec<BTreeSet<Goal>>>,
+    validated_batches: Mutex<Vec<BTreeSet<Goal>>>,
+    observe_wal: Mutex<Option<std::path::PathBuf>>,
+    first_receipt_batches: Mutex<Vec<serde_json::Value>>,
 }
 impl Backend for TestBackend {
     fn plan(&self, request: &Request) -> Result<Graph, String> {
@@ -128,6 +132,12 @@ impl Backend for TestBackend {
                 ("shared", vec![]),
             ],
             "murph" => vec![("murph", vec!["shared"]), ("shared", vec![])],
+            "batch-restore" => vec![
+                ("batch-restore", vec!["cached", "missing"]),
+                ("cached", vec![]),
+                ("missing", vec![]),
+            ],
+            "build-missing" => vec![("build-missing", vec!["missing"]), ("missing", vec![])],
             _ => return Err("unsupported test target".into()),
         };
         Ok(entries
@@ -138,7 +148,13 @@ impl Backend for TestBackend {
                     Definition {
                         output_path: format!("/store/{name}"),
                         dependencies: deps.into_iter().map(goal).collect(),
-                        operation: Operation::Build,
+                        operation: if name == "cached"
+                            || (name == "missing" && request.target != "build-missing")
+                        {
+                            Operation::Restore
+                        } else {
+                            Operation::Build
+                        },
                     },
                 )
             })
@@ -180,7 +196,30 @@ impl Backend for TestBackend {
     fn valid(&self, goal: &Goal, _: &Definition) -> Result<bool, String> {
         Ok(self.valid.lock().unwrap().contains(goal))
     }
+    fn valid_batch(
+        &self,
+        candidates: &Graph,
+        deadline: Option<Instant>,
+    ) -> Result<BTreeSet<Goal>, String> {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Ok(BTreeSet::new());
+        }
+        let goals: BTreeSet<_> = candidates.keys().cloned().collect();
+        let valid = goals
+            .intersection(&self.valid.lock().unwrap())
+            .cloned()
+            .collect();
+        self.validated_batches.lock().unwrap().push(goals);
+        Ok(valid)
+    }
     fn reserve(&self, outputs: &Graph) -> Result<(), String> {
+        if let Some(path) = &*self.observe_wal.lock().unwrap() {
+            let wal = std::fs::read_to_string(path).unwrap();
+            self.first_receipt_batches
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(wal.lines().next().unwrap()).unwrap());
+        }
         self.reserved
             .lock()
             .unwrap()
@@ -197,6 +236,9 @@ impl Backend for TestBackend {
             while !*released {
                 released = self.gate.wait(released).unwrap();
             }
+        }
+        if self.fail_before_materialize.load(Ordering::Relaxed) {
+            return Err("backend failure before materialization".into());
         }
         self.valid.lock().unwrap().insert(dispatch.goal.clone());
         if dispatch.goal.derivation == "multi" {
@@ -1542,6 +1584,326 @@ fn held_intake_cannot_dispatch_before_live_preparation_and_explicit_admission() 
     assert_eq!(
         server.backend.started.lock().unwrap().as_slice(),
         ["shared", "murph"]
+    );
+}
+
+#[test]
+fn live_preparation_and_startup_batch_validate_restores_without_admitting() {
+    let mut server = Server::start();
+    let client = server.client();
+    server.backend.valid.lock().unwrap().insert(goal("cached"));
+    client
+        .call(Command::Register(request("held", "batch-restore")))
+        .unwrap();
+    assert_eq!(
+        server
+            .backend
+            .validated_batches
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &BTreeSet::from([goal("cached"), goal("missing")])
+    );
+    let snapshot = || {
+        serde_json::from_reader::<_, Train>(
+            std::fs::File::open(server.config.state_dir.join("train.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let state = snapshot();
+    assert_eq!(state.nodes[&goal("cached")].state, NodeState::Complete);
+    assert_eq!(state.nodes[&goal("missing")].state, NodeState::Pending);
+    assert!(!state.requests["held"].admitted);
+    server.shutdown();
+    server.restart();
+    assert_eq!(
+        server
+            .backend
+            .validated_batches
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &BTreeSet::from([goal("cached"), goal("missing"), goal("batch-restore")])
+    );
+    assert!(server.backend.started.lock().unwrap().is_empty());
+    client.call(Command::Admit("held".into())).unwrap();
+    eventually(|| {
+        client.call(Command::Status("held".into())).unwrap().outcome == Some(Outcome::Ready)
+    });
+    assert_eq!(
+        server.backend.started.lock().unwrap().as_slice(),
+        ["missing", "batch-restore"]
+    );
+}
+
+#[test]
+fn preparation_does_not_replace_a_failed_restore_with_valid_store_evidence() {
+    let server = Server::start();
+    let client = server.client();
+    server
+        .backend
+        .fail_before_materialize
+        .store(true, Ordering::Relaxed);
+    let request = |id| {
+        let mut req = request(id, "multi-restore");
+        req.roots = BTreeSet::from([goal("multi")]);
+        req
+    };
+    client.call(Command::Submit(request("failed"))).unwrap();
+    eventually(|| {
+        matches!(
+            client
+                .call(Command::Status("failed".into()))
+                .unwrap()
+                .outcome,
+            Some(Outcome::Failed(_))
+        )
+    });
+    server.backend.valid.lock().unwrap().insert(goal("multi"));
+    assert!(
+        client
+            .call(Command::Register(request("late")))
+            .unwrap_err()
+            .contains("before materialization")
+    );
+    assert!(matches!(
+        client
+            .call(Command::Status("failed".into()))
+            .unwrap()
+            .outcome,
+        Some(Outcome::Failed(_))
+    ));
+    assert_eq!(server.backend.started.lock().unwrap().as_slice(), ["multi"]);
+}
+
+#[test]
+fn concurrent_plan_cannot_replan_restore_owned_by_plan_awaiting_retention() {
+    let mut server = Server::start();
+    server.shutdown();
+    server.config.planning_workers = 2;
+    server.backend.block_retain.store(true, Ordering::Relaxed);
+    *server.backend.retain_released.lock().unwrap() = false;
+    server.restart();
+    let client = server.client();
+
+    let joining = client.clone();
+    let held_a =
+        std::thread::spawn(move || joining.call(Command::Register(request("a", "batch-restore"))));
+    eventually(|| server.backend.retain_entered.load(Ordering::Relaxed));
+
+    // While A has journaled its Restore plan for `missing` and is blocked in retention
+    // (`prepared == false`), a concurrent held request B plans `missing` as Build.
+    server.backend.block_retain.store(false, Ordering::Relaxed);
+    client
+        .call(Command::Register(request("b", "build-missing")))
+        .unwrap();
+
+    let state: Train = serde_json::from_reader(
+        std::fs::File::open(server.config.state_dir.join("train.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        state.nodes[&goal("missing")].definition.operation,
+        Operation::Restore
+    );
+
+    *server.backend.retain_released.lock().unwrap() = true;
+    server.backend.retain_gate.notify_all();
+    held_a.join().unwrap().unwrap();
+
+    let state: Train = serde_json::from_reader(
+        std::fs::File::open(server.config.state_dir.join("train.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        state.nodes[&goal("missing")].definition.operation,
+        Operation::Restore
+    );
+}
+
+#[test]
+fn batch_preparation_refreshes_timestamp_for_other_request_made_ready_by_shared_restore() {
+    let mut server = Server::start();
+    server.shutdown();
+    server.config.healing = HealingConfig {
+        terminal_ttl_seconds: 5,
+        heal_interval_seconds: 60,
+        ..HealingConfig::default()
+    };
+    server.restart();
+    let client = server.client();
+    let shared_req = |id| {
+        let mut req = request(id, "multi-restore");
+        req.roots = BTreeSet::from([goal("multi")]);
+        req
+    };
+    // Register `first` held while `multi` is still absent from the store.
+    client.call(Command::Register(shared_req("first"))).unwrap();
+    // Backdate `first` older than terminal_ttl_seconds so an unrefreshed transition to
+    // Ready would be immediately reaped by the next healing sweep.
+    server.shutdown();
+    let journal_path = server.config.state_dir.join("train.json");
+    let mut state: Train =
+        serde_json::from_reader(std::fs::File::open(&journal_path).unwrap()).unwrap();
+    state.touch_request("first", unix_now().saturating_sub(30));
+    std::fs::write(&journal_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    server.restart();
+
+    // Now the shared Restore becomes valid, and `second`'s batch preparation marks it Complete.
+    server.backend.valid.lock().unwrap().insert(goal("multi"));
+    client
+        .call(Command::Register(shared_req("second")))
+        .unwrap();
+    assert_eq!(
+        client
+            .call(Command::Status("first".into()))
+            .unwrap()
+            .outcome,
+        Some(Outcome::Ready)
+    );
+    let report = client
+        .call(Command::Heal)
+        .unwrap()
+        .healed
+        .expect("missing heal report");
+    assert!(
+        report.retired_terminal.is_empty(),
+        "request just made Ready must not be retired immediately: {:?}",
+        report.retired_terminal
+    );
+    assert_eq!(
+        client
+            .call(Command::Status("first".into()))
+            .unwrap()
+            .outcome,
+        Some(Outcome::Ready)
+    );
+}
+
+#[test]
+fn batched_dispatch_receipts_are_live_before_workers_and_recover_after_restart() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut server = Server::start();
+    server.shutdown();
+    server.config.workers = 2;
+    *server.backend.released.lock().unwrap() = false;
+    let snapshot_path = server.config.state_dir.join("train.json");
+    let wal_path = server.config.state_dir.join("train.wal");
+    let wal_commit_path = server.config.state_dir.join("train.wal.commit");
+    *server.backend.observe_wal.lock().unwrap() = Some(wal_path.clone());
+    server.restart();
+    let client = server.client();
+    client
+        .call(Command::Submit(request("batch", "atlas")))
+        .unwrap();
+    eventually(|| {
+        let Ok(wal) = std::fs::read_to_string(&wal_path) else {
+            return false;
+        };
+        let Ok(commit) = std::fs::read_to_string(&wal_commit_path) else {
+            return false;
+        };
+        let committed_len = serde_json::from_str::<serde_json::Value>(&commit)
+            .ok()
+            .and_then(|value| value["len"].as_u64())
+            .unwrap_or(0);
+        wal.contains("\"shared^out\":\"Complete\"") && committed_len == wal.len() as u64
+    });
+    let snapshot = std::fs::read(&snapshot_path).unwrap();
+    let wal = std::fs::read(&wal_path).unwrap();
+    let wal_commit = std::fs::read(&wal_commit_path).unwrap();
+    let state: Train = serde_json::from_slice(&snapshot).unwrap();
+    assert_eq!(state.nodes[&goal("busy")].state, NodeState::Pending);
+    assert_eq!(state.nodes[&goal("shared")].state, NodeState::Pending);
+    let reads = server.backend.first_receipt_batches.lock().unwrap();
+    assert_eq!(reads.len(), 3);
+    for first in &*reads {
+        assert_eq!(
+            first["delta"]["Dispatched"]["nodes"],
+            serde_json::json!([["busy^out", 1], ["exclusive^out", 2]])
+        );
+    }
+    drop(reads);
+
+    // Restore the exact live state rather than the graceful shutdown snapshot, with a
+    // torn power-loss tail beyond the committed offset that still ends in a newline.
+    *server.backend.observe_wal.lock().unwrap() = None;
+    server.shutdown();
+    std::fs::write(&snapshot_path, snapshot).unwrap();
+    let mut crash_wal = wal;
+    crash_wal.extend_from_slice(b"{torn-tail-with-newline\n");
+    let write_private = |path: &std::path::Path, bytes: &[u8]| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    };
+    write_private(&wal_path, &crash_wal);
+    write_private(&wal_commit_path, &wal_commit);
+    server.backend.reserved.lock().unwrap().clear();
+    *server.backend.valid.lock().unwrap() = BTreeSet::from([goal("exclusive"), goal("shared")]);
+    server.backend.started.lock().unwrap().clear();
+    server.restart();
+    eventually(|| {
+        client
+            .call(Command::Status("batch".into()))
+            .unwrap()
+            .outcome
+            == Some(Outcome::Ready)
+    });
+    assert_eq!(
+        server.backend.reserved.lock().unwrap().first(),
+        Some(&BTreeSet::from([goal("busy")]))
+    );
+    assert_eq!(
+        server.backend.started.lock().unwrap().as_slice(),
+        ["busy", "atlas"]
+    );
+
+    // Corruption inside the committed WAL prefix discards the journal and cleans up both files.
+    server.shutdown();
+    let snapshot_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot_path).unwrap()).unwrap();
+    assert_eq!(
+        snapshot_json["version"].as_u64(),
+        Some(u64::from(JOURNAL_VERSION))
+    );
+    assert_ne!(JOURNAL_VERSION, VERSION);
+    let epoch = snapshot_json["wal_epoch"].as_u64().unwrap();
+    write_private(&wal_path, b"{bad}\n");
+    write_private(
+        &wal_commit_path,
+        format!(r#"{{"epoch":{epoch},"len":6}}"#).as_bytes(),
+    );
+    server.restart();
+    assert!(
+        client
+            .call(Command::Status("batch".into()))
+            .unwrap_err()
+            .contains("unknown")
+    );
+    assert!(!wal_path.exists());
+    assert!(!wal_commit_path.exists());
+
+    // A legacy version-2 snapshot is discarded cleanly while wire protocol VERSION stays 2.
+    server.shutdown();
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot_path).unwrap()).unwrap();
+    legacy["version"] = serde_json::json!(VERSION);
+    std::fs::write(&snapshot_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    server.restart();
+    let inspected = client.call(Command::Inspect).unwrap();
+    assert_eq!(inspected.version, VERSION);
+    let refreshed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot_path).unwrap()).unwrap();
+    assert_eq!(
+        refreshed["version"].as_u64(),
+        Some(u64::from(JOURNAL_VERSION))
     );
 }
 

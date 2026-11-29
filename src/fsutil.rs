@@ -6,6 +6,14 @@ use std::path::Path;
 /// fsync the directory. Preserves permissions of an existing target and
 /// creates the parent directory when missing.
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
+    atomic_write_with_rename(path, contents, || {})
+}
+
+pub(crate) fn atomic_write_with_rename(
+    path: &Path,
+    contents: &[u8],
+    renamed: impl FnOnce(),
+) -> Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -27,6 +35,7 @@ pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
     temporary
         .persist(path)
         .map_err(|error| miette!("replace {}: {}", path.display(), error.error))?;
+    renamed();
     #[cfg(unix)]
     std::fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
@@ -41,6 +50,7 @@ pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
 #[cfg(all(
     test,
     any(
+        all(unix, feature = "build-train-native"),
         all(unix, feature = "deployment-runtime"),
         feature = "service-surfaces-runtime"
     )

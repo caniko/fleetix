@@ -219,10 +219,11 @@ digest.
 
 The coordinator is crash-only. The journal is a cache of scheduling state bound
 to one policy, not recovery evidence: Nix already deduplicates store outputs.
-At startup a journal with another protocol version, policy or aging value (or
-one that cannot be parsed), or an interrupted handover marker, is discarded. One
-stderr line records the old version, policy, request count and fence. The
-coordinator removes `train.json`, `rollover.json`, `archive/` and the legacy
+At startup a journal with another journal version (currently version 3; v2
+journals are discarded), policy or aging value (or one that cannot be parsed),
+or an interrupted handover marker, is discarded. One stderr line records the old
+version, policy, request count and fence. The coordinator removes `train.json`,
+`train.wal`, `train.wal.commit`, `rollover.json`, `archive/` and the legacy
 `rollovers/` directory, starts an empty train, and prunes every coordinator-owned
 GC root that the fresh journal does not own. Caller-owned `attempts/` roots and
 `preparation/` are untouched. A policy change therefore needs only an ordinary
@@ -233,5 +234,6 @@ policy_identity}` and `build_train::runtime::Client` directly. A client reply
 from another policy or protocol fails with `runtime::POLICY_CHANGED`; use
 `runtime::is_policy_changed` to separate that from transport errors. Frontends
 can use `build_train::cli::execute` for typed results and their own presentation.
-Protocol and positional policy serialization remain version 2; a journal without
+Wire protocol and positional policy serialization remain version 2, while
+on-disk journal snapshots (`train.json` + WAL) use version 3; a journal without
 a fence deadline is treated as already expired.

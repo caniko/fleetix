@@ -7,7 +7,8 @@
 
 use super::{
     BTreeMap, BTreeSet, Definition, Deserialize, Dispatch, Fence, Goal, Graph, HealReport,
-    NodeState, Operation, Outcome, Request, RequestRecord, Serialize, Train, VERSION,
+    JOURNAL_VERSION, NodeState, Operation, Outcome, Request, RequestRecord, Serialize, Train,
+    VERSION,
 };
 use fs2::FileExt;
 use std::fs::{self, File, OpenOptions};
@@ -28,8 +29,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_FRAME: usize = 1024 * 1024;
 
 mod ipc;
+mod journal;
 pub mod preparation;
 mod wire;
+
+use journal::{Completion, Delta, Journal, WAL, WAL_COMMIT};
 
 /// Prefix clients use to tell a protocol/policy change from an I/O failure.
 pub const POLICY_CHANGED: &str = "coordinator protocol or policy changed";
@@ -57,6 +61,24 @@ pub trait Backend: Send + Sync + 'static {
         Ok(())
     }
     fn valid(&self, goal: &Goal, definition: &Definition) -> Result<bool, String>;
+    fn valid_batch(
+        &self,
+        candidates: &Graph,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<BTreeSet<Goal>, String> {
+        // Optional deadline-bound pre-validation requires a backend that
+        // enforces the deadline; the default loop over `valid` is unbounded.
+        if deadline.is_some() {
+            return Ok(BTreeSet::new());
+        }
+        let mut valid = BTreeSet::new();
+        for (goal, definition) in candidates {
+            if self.valid(goal, definition)? {
+                valid.insert(goal.clone());
+            }
+        }
+        Ok(valid)
+    }
     fn realise(&self, dispatch: &Dispatch) -> Result<(), String>;
     /// Cooperative cancellable realization. Backends that own child process
     /// groups override this so shutdown, orphaned-work pruning, and worker
@@ -493,14 +515,6 @@ fn private_dir(path: &Path) -> Result<(), String> {
 
 use std::os::unix::fs::DirBuilderExt;
 
-fn save(config: &Config, train: &Train) -> Result<(), String> {
-    crate::fsutil::atomic_write(
-        &config.state_dir.join("train.json"),
-        &serde_json::to_vec(train).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
-}
-
 fn remove_tree(path: &Path) -> Result<(), String> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
@@ -517,14 +531,27 @@ fn discard_journal(config: &Config, detail: &str) -> Result<(), String> {
     // History first: the journal and marker are the retry trigger if this stops.
     remove_tree(&config.state_dir.join("archive"))?;
     remove_tree(&config.state_dir.join("rollovers"))?;
-    // Journal before marker: either one left behind still forces a discard.
-    for name in ["train.json", "rollover.json"] {
+    // Journal before marker: always sync snapshot deletion before removing
+    // sidecars, even on NotFound, in case an earlier crash unlinked train.json
+    // without syncing the directory.
+    match fs::remove_file(config.state_dir.join("train.json")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    File::open(&config.state_dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| e.to_string())?;
+    for name in [WAL, WAL_COMMIT, "rollover.json"] {
         match fs::remove_file(config.state_dir.join(name)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
     }
+    File::open(&config.state_dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| e.to_string())?;
     private_dir(&config.state_dir.join("archive"))
 }
 
@@ -573,6 +600,7 @@ fn save_archive(config: &Config, archive: &Archive) -> Result<(), String> {
 
 fn retire(
     config: &Config,
+    journal: &Journal<'_>,
     train: &mut Train,
     backend: &dyn Backend,
     attempt: &str,
@@ -592,7 +620,7 @@ fn retire(
         };
         // Evidence first, membership second, roots last. Every interrupted phase is retryable.
         save_archive(config, &archive)?;
-        save(config, &next)?;
+        journal.save(&mut next)?;
         *train = next;
         archive
     } else {
@@ -658,7 +686,7 @@ struct Planner {
 
 enum Preparation {
     Planned(Result<Graph, String>),
-    Retained(Result<(), String>),
+    Retained(Result<BTreeSet<Goal>, String>),
 }
 
 fn queue_reply(
@@ -749,21 +777,29 @@ pub fn serve(
         .join("rollover.json")
         .try_exists()
         .map_err(|e| e.to_string())?;
-    let persisted = match File::open(config.state_dir.join("train.json")) {
-        Ok(file) => {
-            Some(serde_json::from_reader::<_, Train>(file).map_err(|e| format!("unparsable: {e}")))
+    let persisted = match fs::read(config.state_dir.join("train.json")) {
+        Ok(raw) => {
+            Some(serde_json::from_slice::<Train>(&raw).map_err(|e| format!("unparsable: {e}")))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
     };
+    let journal = Journal::new(&config.state_dir);
     let mut train = match persisted {
-        Some(Ok(train))
+        Some(Ok(mut train))
             if !handover
-                && train.version == VERSION
+                && train.version == JOURNAL_VERSION
                 && train.policy == config.policy
                 && train.aging_seconds == config.aging_seconds =>
         {
-            train
+            match journal::replay(&config.state_dir, &mut train) {
+                Ok(()) => train,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    discard_journal(&config, &format!("unparsable WAL: {e}"))?;
+                    Train::new(config.policy.clone(), config.aging_seconds)
+                }
+                Err(e) => return Err(format!("read build-train WAL: {e}")),
+            }
         }
         Some(Ok(old)) => {
             discard_journal(
@@ -784,8 +820,19 @@ pub fn serve(
             discard_journal(&config, &error)?;
             Train::new(config.policy.clone(), config.aging_seconds)
         }
-        None if handover => {
-            discard_journal(&config, "interrupted rollover marker")?;
+        None if handover
+            || config
+                .state_dir
+                .join(WAL)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            || config
+                .state_dir
+                .join(WAL_COMMIT)
+                .try_exists()
+                .map_err(|e| e.to_string())? =>
+        {
+            discard_journal(&config, "rollover marker or WAL without snapshot")?;
             Train::new(config.policy.clone(), config.aging_seconds)
         }
         None => Train::new(config.policy.clone(), config.aging_seconds),
@@ -793,7 +840,6 @@ pub fn serve(
     // Legacy offline-handover history has no remaining reader.
     remove_tree(&config.state_dir.join("rollovers"))?;
     train.expire_fence(now());
-    let mut valid = BTreeSet::new();
     for (attempt, record) in &train.requests {
         let graph = train.retained_graph(attempt)?;
         backend.retain(&record.request, &graph)?;
@@ -809,14 +855,15 @@ pub fn serve(
     if !interrupted.is_empty() {
         backend.reserve(&interrupted)?;
     }
-    for (goal, node) in &train.nodes {
-        if backend.valid(goal, &node.definition)? {
-            valid.insert(goal.clone());
-        }
-    }
+    let candidates = train
+        .nodes
+        .iter()
+        .map(|(goal, node)| (goal.clone(), node.definition.clone()))
+        .collect();
+    let valid = backend.valid_batch(&candidates, None)?;
     train.reconcile(&valid);
     train.touch_missing_timestamps(now());
-    save(&config, &train)?;
+    journal.save(&mut train)?;
     backend.prune(&train)?;
     if config.socket.exists() {
         if UnixStream::connect(&config.socket).is_ok() {
@@ -859,11 +906,12 @@ pub fn serve(
         }
         // A fence must never outlive its owner's deadline and block dispatch.
         if train.expire_fence(now()) {
-            save(&config, &train)?;
+            journal.save(&mut train)?;
         }
         if !stop.load(Ordering::Relaxed) && last_heal.elapsed() >= config.healing.sweep_interval() {
             let _ = heal_train(
                 &config,
+                &journal,
                 &mut train,
                 backend.as_ref(),
                 &planners,
@@ -900,14 +948,40 @@ pub fn serve(
                             .get_mut(&attempt)
                             .ok_or("missing request")?
                             .prepared = false;
-                        save(&config, &next)?;
+                        journal.save(&mut next)?;
+                        let restore_candidates: Graph = next
+                            .needed(&request.roots)
+                            .into_iter()
+                            .filter_map(|goal| {
+                                let node = &next.nodes[&goal];
+                                (node.definition.operation == Operation::Restore
+                                    && node.state == NodeState::Pending)
+                                    .then(|| (goal, node.definition.clone()))
+                            })
+                            .collect();
                         let backend = Arc::clone(&backend);
                         let tx = planned_tx.clone();
                         let id = attempt.clone();
+                        let plan_deadline =
+                            planner.started + Duration::from_secs(config.planning_timeout_seconds);
+                        let reserve =
+                            Duration::from_secs((config.planning_timeout_seconds / 5).min(15));
                         let worker = thread::spawn(move || {
                             let result =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    backend.retain(&request, &graph)
+                                    backend.retain(&request, &graph)?;
+                                    if restore_candidates.is_empty() {
+                                        return Ok(BTreeSet::new());
+                                    }
+                                    let now = std::time::Instant::now();
+                                    let budget = plan_deadline
+                                        .saturating_duration_since(now)
+                                        .saturating_sub(reserve)
+                                        .min(Duration::from_secs(30));
+                                    if budget.is_zero() {
+                                        return Ok(BTreeSet::new());
+                                    }
+                                    backend.valid_batch(&restore_candidates, Some(now + budget))
                                 }))
                                 .unwrap_or_else(|_| Err("backend retention panicked".into()));
                             let _ = tx.send((id, Preparation::Retained(result)));
@@ -922,20 +996,50 @@ pub fn serve(
                         );
                         Ok(())
                     }),
-                    Preparation::Retained(result) => result.and_then(|()| {
+                    Preparation::Retained(result) => result.and_then(|valid| {
+                        let pending_before: BTreeSet<String> =
+                            if config.healing.terminal_ttl_seconds > 0 {
+                                next.requests
+                                    .keys()
+                                    .filter(|id| {
+                                        *id != &attempt
+                                            && next.outcome(id).ok() == Some(Outcome::Pending)
+                                    })
+                                    .cloned()
+                                    .collect()
+                            } else {
+                                BTreeSet::new()
+                            };
+                        for goal in valid {
+                            if let Some(node) = next.nodes.get_mut(&goal) {
+                                if node.state == NodeState::Pending {
+                                    node.state = NodeState::Complete;
+                                }
+                            }
+                        }
+                        let ts = now();
+                        for id in pending_before {
+                            if next
+                                .outcome(&id)
+                                .is_ok_and(|outcome| outcome != Outcome::Pending)
+                            {
+                                next.touch_request(&id, ts);
+                            }
+                        }
                         let record = next.requests.get_mut(&attempt).ok_or("missing request")?;
                         record.prepared = true;
-                        record.updated_at = now();
+                        record.updated_at = ts;
                         Ok(())
                     }),
                 };
+                journal.check()?;
                 if let Err(error) = result {
                     next = train.clone();
                     next.preparation_failed(&attempt, error)?;
                     next.touch_request(&attempt, now());
                 }
                 if !planners.contains_key(&attempt) {
-                    save(&config, &next)?;
+                    journal.save(&mut next)?;
                 }
                 train = next;
             }
@@ -953,25 +1057,32 @@ pub fn serve(
                     "graph preparation deadline exceeded; retry after the planner exits".into(),
                 )?;
                 train.touch_request(attempt, now());
-                save(&config, &train)?;
+                journal.save(&mut train)?;
                 flush_waiters(&config, &train, &mut waiters, &mut outgoing, attempt)?;
             }
         }
-        // Journal a turn's completions once: the journal holds every graph, so a
-        // save per completion stalls the loop past client IO deadlines.
-        let (mut completed, mut failed) = (false, false);
-        let pending_before: BTreeSet<String> = if config.healing.terminal_ttl_seconds > 0 {
-            train
-                .requests
-                .keys()
-                .filter(|id| train.outcome(id).ok() == Some(Outcome::Pending))
-                .cloned()
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        while let Ok((dispatch, result, valid)) = completed_rx.try_recv() {
-            completed = true;
+        // Journal one delta per turn, not one snapshot per worker.
+        let mut completion = Completion::default();
+        let mut failed = false;
+        let mut receipts = completed_rx.try_iter().peekable();
+        let pending_before: BTreeSet<String> =
+            if config.healing.terminal_ttl_seconds > 0 && receipts.peek().is_some() {
+                train
+                    .requests
+                    .keys()
+                    .filter(|id| train.outcome(id).ok() == Some(Outcome::Pending))
+                    .cloned()
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+        for (dispatch, result, valid) in receipts {
+            let live = train.nodes.get(&dispatch.goal).is_some_and(|node| {
+                node.state
+                    == (NodeState::Running {
+                        serial: dispatch.serial,
+                    })
+            });
             let worker_state = workers
                 .iter()
                 .position(|w| {
@@ -1002,17 +1113,26 @@ pub fn serve(
                     result
                 };
                 failed |= final_result.is_err();
-                train.finish(&dispatch, final_result);
+                completion
+                    .captured_failures
+                    .extend(train.finish_with_failures(&dispatch, final_result));
+            }
+            if live {
+                completion.updates.insert(
+                    dispatch.goal.clone(),
+                    train.nodes[&dispatch.goal].state.clone(),
+                );
             }
             // One native builder may have produced multiple selected outputs.
             // Store evidence, rather than the worker's exit code, satisfies them.
             for goal in valid {
                 if let Some(node) = train.nodes.get_mut(&goal) {
                     node.state = NodeState::Complete;
+                    completion.updates.insert(goal, NodeState::Complete);
                 }
             }
         }
-        if completed {
+        if !completion.updates.is_empty() {
             if !pending_before.is_empty() {
                 let ts = now();
                 for id in pending_before {
@@ -1021,17 +1141,17 @@ pub fn serve(
                         .is_ok_and(|outcome| outcome != Outcome::Pending)
                     {
                         train.touch_request(&id, ts);
+                        completion.touched_requests.insert(id, ts);
                     }
                 }
             }
-            save(&config, &train)?;
+            journal.append(&mut train, Delta::Completed(completion))?;
         }
         if failed {
             // A failed realisation may still have fetched other live
             // outputs; nothing else checks them until their own dispatch.
             backend.prune(&train)?;
         }
-        workers.retain(|worker| !worker.handle.is_finished());
         outgoing.retain_mut(ipc::Outgoing::pending);
         waiters.retain(|_, streams| {
             streams.retain(ipc::connected);
@@ -1078,6 +1198,7 @@ pub fn serve(
                         if matches!(envelope.command, Command::Heal) {
                             let report = heal_train(
                                 &config,
+                                &journal,
                                 &mut train,
                                 backend.as_ref(),
                                 &planners,
@@ -1111,11 +1232,11 @@ pub fn serve(
                             Command::Submit(_) | Command::Register(_)
                         );
                         let applied =
-                            apply(&config, &mut train, backend.as_ref(), envelope.command)?;
+                            apply(&config, &journal, &mut train, backend.as_ref(), envelope.command)?;
                         if is_intake && config.healing.auto_cancel_superseded {
                             let cancelled = train.cancel_superseded(now());
                             if !cancelled.is_empty() {
-                                save(&config, &train)?;
+                                journal.save_live(&mut train)?;
                                 if config.healing.cancel_orphaned_workers {
                                     cancel_orphaned_workers(&train, &mut workers);
                                 }
@@ -1125,6 +1246,7 @@ pub fn serve(
                         }
                         Ok((applied, subject))
                     });
+                journal.check()?;
                 let mut endpoint = Some(connection.stream);
                 let reply = match result {
                     Ok((result, subject)) => {
@@ -1212,11 +1334,26 @@ pub fn serve(
                     },
                 );
             }
-            while train.running() < config.workers {
+            let mut dispatches = Vec::new();
+            for _ in train.running()..config.workers {
                 let Some(dispatch) = train.dispatch(now())? else {
                     break;
                 };
-                save(&config, &train)?; // Receipt exists before any worker starts.
+                dispatches.push(dispatch);
+            }
+            if !dispatches.is_empty() {
+                // Every receipt in the batch is durable before any worker starts.
+                journal.append(
+                    &mut train,
+                    Delta::Dispatched {
+                        nodes: dispatches
+                            .iter()
+                            .map(|work| (work.goal.clone(), work.serial))
+                            .collect(),
+                    },
+                )?;
+            }
+            for dispatch in dispatches {
                 let backend = Arc::clone(&backend);
                 let tx = completed_tx.clone();
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -1269,6 +1406,7 @@ pub fn serve(
         }
         thread::sleep(Duration::from_millis(10));
     }
+    journal.compact(&mut train)?;
     for attempt in waiters.keys().cloned().collect::<Vec<_>>() {
         flush_waiters(&config, &train, &mut waiters, &mut outgoing, &attempt)?;
     }
@@ -1315,6 +1453,7 @@ fn cancel_orphaned_workers(train: &Train, workers: &mut [ActiveWorker]) -> usize
 
 fn heal_train(
     config: &Config,
+    journal: &Journal<'_>,
     train: &mut Train,
     backend: &dyn Backend,
     planners: &BTreeMap<String, Planner>,
@@ -1343,7 +1482,7 @@ fn heal_train(
         }
     }
     if mutated {
-        save(config, train)?;
+        journal.save_live(train)?;
     }
     if config.healing.terminal_ttl_seconds > 0 {
         let to_retire: Vec<String> = train
@@ -1352,9 +1491,10 @@ fn heal_train(
             .filter(|id| !planners.contains_key(id))
             .collect();
         for id in to_retire {
-            if retire(config, train, backend, &id).is_ok() {
+            if retire(config, journal, train, backend, &id).is_ok() {
                 report.retired_terminal.push(id);
             }
+            journal.check()?;
         }
     }
     if config.healing.cancel_orphaned_workers {
@@ -1385,6 +1525,7 @@ fn now() -> u64 {
 
 fn apply(
     config: &Config,
+    journal: &Journal<'_>,
     train: &mut Train,
     backend: &dyn Backend,
     command: Command,
@@ -1409,7 +1550,7 @@ fn apply(
             train.authorize_activation(attempt)?;
             return Ok(reply(config, train, None, None));
         }
-        Command::Retire(attempt) => return retire(config, train, backend, attempt),
+        Command::Retire(attempt) => return retire(config, journal, train, backend, attempt),
         _ => {}
     }
     // Failed persistence never makes a new operation visible to dispatch.
@@ -1450,12 +1591,12 @@ fn apply(
                 // Intake owns source/derivation roots too. Validate and journal
                 // its immutable identity before retention can create any root;
                 // a partial retention failure remains a known terminal request.
-                save(config, &next)?;
+                journal.save(&mut next)?;
                 *train = next.clone();
                 if let Err(error) = backend.retain(&request, &Graph::new()) {
                     next.preparation_failed(&request.attempt, error.clone())?;
                     next.touch_request(&request.attempt, now());
-                    save(config, &next)?;
+                    journal.save(&mut next)?;
                     *train = next;
                     return Err(error);
                 }
@@ -1499,7 +1640,7 @@ fn apply(
         Command::Inspect => {}
         Command::Retire(_) | Command::Heal => unreachable!("handled before mutation"),
     }
-    save(config, &next)?;
+    journal.save(&mut next)?;
     *train = next;
     Ok(reply(config, train, outcome, subject.as_deref()))
 }

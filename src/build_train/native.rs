@@ -1,7 +1,8 @@
 //! Native Nix integration over the shared construction engine. Publication,
 //! live admission checks and host activation remain caller-owned.
 use super::{
-    Definition, Dispatch, Goal, Graph, Operation, Request, Train,
+    BTreeMap, BTreeSet, Definition, Dispatch, Goal, Graph, Operation, Request, Train,
+    execution_goals,
     runtime::{self, Backend, Client, Config},
 };
 use nix_manager_core::build::frontier::{Native, Node as NativeNode, Output};
@@ -116,9 +117,92 @@ pub fn policy_identity(service: &Service) -> Result<String, String> {
     ))
 }
 
+const BATCH_KILL_GRACE_SECONDS: u64 = 5;
+
 struct NixBackend(Native);
 
 impl NixBackend {
+    fn valid_chunk(
+        &self,
+        paths: &[String],
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(BTreeSet<String>, bool), String> {
+        use std::os::unix::process::ExitStatusExt;
+        let timeout_seconds = match deadline {
+            Some(limit) => {
+                let remaining = limit
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs();
+                let Some(soft) = remaining
+                    .checked_sub(BATCH_KILL_GRACE_SECONDS)
+                    .filter(|secs| *secs > 0)
+                else {
+                    return Ok((BTreeSet::new(), true));
+                };
+                self.0.query_timeout_seconds.min(soft)
+            }
+            None => self.0.query_timeout_seconds,
+        };
+        let result = std::process::Command::new(&self.0.timeout)
+            .arg(format!("--kill-after={BATCH_KILL_GRACE_SECONDS}"))
+            .arg(timeout_seconds.to_string())
+            .arg(&self.0.nix)
+            .args([
+                "--extra-experimental-features",
+                "nix-command",
+                "path-info",
+                "--no-allow-import-from-derivation",
+                "--offline",
+                "--json",
+                "--option",
+                "substitute",
+                "false",
+                "--option",
+                "builders",
+                "",
+                "--option",
+                "post-build-hook",
+                "",
+                "--",
+            ])
+            .args(paths)
+            .env("LC_ALL", "C")
+            .env("NO_COLOR", "1")
+            .output()
+            .map_err(|e| format!("run batch Nix path-info: {e}"))?;
+        if result.status.success() {
+            return parse_path_info(&result.stdout, paths).map(|valid| (valid, false));
+        }
+        if deadline.is_some()
+            && (matches!(result.status.code(), Some(1 | 124 | 137))
+                || matches!(result.status.signal(), Some(libc::SIGTERM | libc::SIGKILL)))
+        {
+            // Preparation pre-validation is a bounded optimization: on budget
+            // expiry (including SIGTERM/SIGKILL from `timeout`) or legacy
+            // exit-1 responses, stop early and leave remaining Restore nodes
+            // pending for normal worker execution.
+            return Ok((BTreeSet::new(), true));
+        }
+        // Older Nix exits 1 if any member is unregistered. Reuse the native
+        // single-path diagnostic rather than treating a daemon error as a miss.
+        if result.status.code() == Some(1) {
+            return paths
+                .iter()
+                .filter_map(|path| match self.0.valid(path) {
+                    Ok(false) => None,
+                    Ok(true) => Some(Ok(path.clone())),
+                    Err(e) => Some(Err(e.to_string())),
+                })
+                .collect::<Result<BTreeSet<_>, _>>()
+                .map(|valid| (valid, false));
+        }
+        Err(format!(
+            "batch Nix path-info failed ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        ))
+    }
+
     fn private_namespace(&self, paths: &[&Path], create: bool) -> Result<(), String> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         let base = std::fs::symlink_metadata(&self.0.gc_roots).map_err(|e| e.to_string())?;
@@ -163,7 +247,7 @@ impl NixBackend {
 
     /// Idempotent and safe against concurrent writers: fixed-output
     /// derivations can share an output path across workers.
-    fn root_outputs(&self, paths: std::collections::BTreeSet<String>) -> Result<(), String> {
+    fn root_outputs(&self, paths: BTreeSet<String>) -> Result<(), String> {
         if paths.is_empty() {
             return Ok(());
         }
@@ -207,6 +291,79 @@ impl NixBackend {
         }
         Ok(())
     }
+}
+
+fn parse_path_info(raw: &[u8], paths: &[String]) -> Result<BTreeSet<String>, String> {
+    #[derive(Deserialize)]
+    struct Entry {
+        path: String,
+        valid: Option<bool>,
+        #[serde(rename = "narHash")]
+        nar_hash: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum PathInfo {
+        Map(BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>),
+        Array(Vec<Entry>),
+    }
+    let entries = match serde_json::from_slice(raw)
+        .map_err(|e| format!("invalid Nix path-info JSON: {e}"))?
+    {
+        PathInfo::Map(map) => map
+            .into_iter()
+            .map(|(path, info)| (path, info.is_some()))
+            .collect(),
+        PathInfo::Array(array) => array
+            .into_iter()
+            .map(|entry| {
+                // Nix <= 2.18 and Lix omit `valid` on valid array entries and
+                // populate store metadata (`narHash`, ...), emitting `valid: false`
+                // only for invalid paths. Reject bare `{"path": ...}` entries.
+                let is_valid = match entry.valid {
+                    Some(valid) => valid,
+                    None if entry.nar_hash.is_some() => true,
+                    None => {
+                        return Err(format!(
+                            "legacy Nix path-info entry missing validity evidence: {}",
+                            entry.path
+                        ));
+                    }
+                };
+                Ok((entry.path, is_valid))
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+    };
+    let mut valid = BTreeSet::new();
+    for (path, present) in entries {
+        if paths.binary_search(&path).is_err() {
+            return Err(format!("unexpected Nix path-info result: {path}"));
+        }
+        if present {
+            valid.insert(path);
+        }
+    }
+    Ok(valid)
+}
+
+fn execution_graph(roots: &BTreeSet<Goal>, mut graph: Graph) -> Graph {
+    let selected = execution_goals(roots, &graph);
+    let builders: BTreeSet<_> = selected
+        .iter()
+        .filter(|goal| {
+            graph
+                .get(*goal)
+                .is_some_and(|def| def.operation == Operation::Build)
+        })
+        .map(|goal| &goal.derivation)
+        .collect();
+    graph.retain(|goal, definition| {
+        if definition.operation == Operation::Restore {
+            definition.dependencies.clear();
+        }
+        selected.contains(goal) || builders.contains(&goal.derivation)
+    });
+    graph
 }
 
 fn digest(attempt: &str) -> String {
@@ -256,14 +413,14 @@ fn native_node(goal: &Goal, definition: &Definition) -> NativeNode {
 
 /// Archive and root-release ownership covers the request's evidence closure,
 /// including build-only dependencies, rather than unrelated sibling outputs.
-fn request_paths(request: &Request, graph: &Graph) -> std::collections::BTreeSet<String> {
+fn request_paths(request: &Request, graph: &Graph) -> BTreeSet<String> {
     let source = request
         .source
         .split_once('#')
         .map_or(request.source.as_str(), |(path, _)| path);
-    let mut paths = std::collections::BTreeSet::from([source.to_owned()]);
+    let mut paths = BTreeSet::from([source.to_owned()]);
     paths.extend(request.roots.iter().map(|goal| goal.derivation.clone()));
-    let mut visited = std::collections::BTreeSet::new();
+    let mut visited = BTreeSet::new();
     let mut pending: Vec<_> = request.roots.iter().collect();
     while let Some(goal) = pending.pop() {
         if !visited.insert(goal) {
@@ -278,10 +435,7 @@ fn request_paths(request: &Request, graph: &Graph) -> std::collections::BTreeSet
     paths
 }
 
-fn validated_request_paths(
-    request: &Request,
-    graph: &Graph,
-) -> Result<std::collections::BTreeSet<String>, String> {
+fn validated_request_paths(request: &Request, graph: &Graph) -> Result<BTreeSet<String>, String> {
     let paths = request_paths(request, graph);
     // The engine's parser also accepts store basenames in derivation JSON.
     // Root targets must already be absolute, canonical store children: never
@@ -322,7 +476,7 @@ impl Backend for NixBackend {
         self.0
             .plan(&request.roots.iter().map(output).collect::<Vec<_>>())
             .map(|nodes| {
-                nodes
+                let graph = nodes
                     .into_iter()
                     .map(|node| {
                         (
@@ -348,7 +502,8 @@ impl Backend for NixBackend {
                             },
                         )
                     })
-                    .collect()
+                    .collect();
+                execution_graph(&request.roots, graph)
             })
             .map_err(|e| e.to_string())
     }
@@ -411,6 +566,63 @@ impl Backend for NixBackend {
             .valid(&definition.output_path)
             .map_err(|e| e.to_string())
     }
+    fn valid_batch(
+        &self,
+        candidates: &Graph,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<BTreeSet<Goal>, String> {
+        let within_budget = || {
+            !deadline.is_some_and(|limit| {
+                limit
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs()
+                    <= BATCH_KILL_GRACE_SECONDS
+            })
+        };
+        if !within_budget() {
+            return Ok(BTreeSet::new());
+        }
+        let unique_paths: Vec<&str> = candidates
+            .values()
+            .map(|def| def.output_path.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut valid = BTreeSet::new();
+        for group in unique_paths.chunks(256) {
+            if !within_budget() {
+                break;
+            }
+            let mut present = BTreeSet::new();
+            for path in group {
+                match std::fs::symlink_metadata(path) {
+                    Ok(_) => {
+                        present.insert((*path).to_owned());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("inspect output entry {path}: {e}")),
+                }
+            }
+            if present.is_empty() {
+                continue;
+            }
+            if !within_budget() {
+                break;
+            }
+            self.root_outputs(present.clone())?;
+            let chunk: Vec<_> = present.into_iter().collect();
+            let (chunk_valid, stopped) = self.valid_chunk(&chunk, deadline)?;
+            valid.extend(chunk_valid);
+            if stopped {
+                break;
+            }
+        }
+        Ok(candidates
+            .iter()
+            .filter(|(_, def)| valid.contains(&def.output_path))
+            .map(|(goal, _)| goal.clone())
+            .collect())
+    }
     fn reserve(&self, outputs: &Graph) -> Result<(), String> {
         // Dangling only while the build runs, so every output it produces,
         // siblings included, is rooted from the moment it exists.
@@ -432,7 +644,7 @@ impl Backend for NixBackend {
             .map_err(|e| e.to_string())
     }
     fn prune(&self, train: &Train) -> Result<(), String> {
-        let outputs: std::collections::BTreeSet<_> = train
+        let outputs: BTreeSet<_> = train
             .nodes
             .values()
             .map(|node| node.definition.output_path.as_str())
@@ -447,7 +659,7 @@ impl Backend for NixBackend {
                 .map(ToString::to_string)
                 .collect(),
         )?;
-        let live: std::collections::BTreeMap<_, _> = train
+        let live: BTreeMap<_, _> = train
             .requests
             .values()
             .map(|record| (digest(&record.request.attempt), &record.request))
