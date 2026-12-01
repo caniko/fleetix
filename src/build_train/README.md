@@ -1,117 +1,106 @@
 # Shared construction trains
 
-Fleetix's `build_train` module owns dependency scheduling for multiple independent
-deployment requests. The optional `build-train-runtime` feature adds a Linux
-builder-local coordinator, authenticated Unix-socket library client, durable
-state, and exact-identity preparation receipts. Nix mechanics belong to the
-backend; consumers retain fleet policy and deployment stages.
+`build_train` schedules dependencies across independent deployment requests.
+Optional `build-train-runtime` adds a Linux builder-local coordinator,
+authenticated Unix-socket library client, durable state, and exact-identity
+preparation receipts. The backend owns Nix mechanics; consumers own fleet
+policy and deployment stages.
 
 ## Contract
 
-- One coordinator has an immutable builder/store/admission policy. Joining with
-  another protocol or policy fails closed. The initial operator domain is one
-  effective UID, enforced by private directories/socket and Linux peer credentials.
-- Deployment attempt, exact derivation/named-output goal, and train identity are
-  distinct. Different frozen revisions may share identical compatible goals.
-  Request data contains no credentials or arbitrary commands.
-- `Register` joins and prepares the graph without admitting that request's work.
-  `Admit` follows the caller's live safety stages. `Submit` is the combined API
-  for callers that have already passed admission.
-- Intake reserves its exact identity and activation order durably before planning.
-  Wire protocol version 2 stays compatible with existing clients, while on-disk
-  journal version 3 (`train.json` + epoch-tagged WAL) prevents older
-  coordinators from reading WAL-backed snapshots without replaying deltas. A
-  journal from another journal version (including v2), policy or aging value, or
-  one which cannot be parsed, is discarded at startup with its history; the
-  journal is a cache of scheduling state and Nix already deduplicates store
-  outputs. Dedicated bounded planners leave completions and control commands responsive. Planning deadlines fail only that request; a tardy
-  planner retains its slot and roots until it exits. Retry then returns the
-  request to held admission.
-- Requests and replies fit a one-MiB frame. Planning rejects root-output evidence
-  that cannot fit a reply before admission, keeping the terminal failure available
-  through status. Wire diagnostics are bounded on UTF-8 boundaries; their full
-  detail remains in the journal. Oversized retained replies return an explicit
-  error rather than silently dropping a durable operation's acknowledgement.
-- Capacity counts pending requests, including held/preparing requests, rather than
-  terminal history. Explicit `Retire` releases request-owned roots and is
-  idempotent; an unknown attempt is a successful no-op. Its archive exists only
-  while the root release is outstanding and is removed once that is durable.
-  Status of a retired attempt is available until then, and a retired attempt
-  cannot be resubmitted while its archive remains. Retirement rejects live
-  planners, running interests and fence owners. Release failure is retryable
-  after restart. Other requests and caller-owned attempt roots retain their
-  independent pins; backends without scoped release conservatively retain
-  roots. Activation tombstones prevent retirement from promoting an older request.
-- Only ready dependency-frontier goals dispatch. Shared-first prioritizes pending
-  work; bounded aging eventually gives oldest-ready precedence. Ready roots win
-  equal-priority ties so requests can finish independently. Running work continues.
-- Restore-only parents prune build-only dependencies. The backend must guarantee
-  restoration cannot fall through to source compilation. Static named multi-output
-  graphs are supported; backend-unsupported graph forms return explicit errors.
-  A join's plan changes only its needed outputs. Unselected siblings and pruned
-  dependencies cannot reclassify another request's pending source work; unused
-  plans may be replaced when an output is first needed.
-- Named outputs of one derivation occupy at most one worker at a time. Completion
-  rechecks the store for sibling outputs before scheduling another worker.
-  Shared-build priority counts each admitted request once across those outputs;
-  restoration retains exact-output priority.
-- Disconnect detaches. Cancellation removes one request's interests. Running goals
-  finish, including work still needed by other requests. Failures propagate only
-  through required dependencies; independent branches continue. Retry is explicit
-  and returns the request to held admission. Retrying a shared failure preserves
-  other failed requests' terminal outcomes and capacity accounting until they
-  explicitly retry, including across restart and successful shared reconstruction.
-- Worker receipts are journaled before dispatch and use monotonically increasing
-  generations. Restart reconciles store validity and retained GC roots before
+- Each coordinator has an immutable builder/store/admission policy and rejects
+  mismatched protocols or policies. Private directories/socket and Linux peer
+  credentials initially limit operators to one effective UID.
+- Attempt, exact derivation/named-output goal, and train identity are distinct.
+  Frozen revisions can share identical compatible goals. Requests carry no
+  credentials or arbitrary commands.
+- `Register` joins and prepares the graph without admission. `Admit` follows live safety
+  checks; `Submit` combines both in one API for callers that passed admission.
+- Intake durably reserves exact identity and activation order before planning.
+  Wire protocol version 2 preserves client compatibility. On-disk journal
+  version 3 (`train.json` + epoch-tagged WAL) keeps older coordinators from
+  reading snapshots without replaying deltas. Bounded dedicated planners keep
+  completions and controls responsive. A planning timeout fails only its request;
+  the planner keeps its slot and roots until exit. Retry returns the request to
+  held admission.
+- Requests and replies fit a one-MiB frame. Before admission, planning rejects
+  oversized root-output evidence and exposes the terminal failure through
+  status. Wire diagnostics truncate at UTF-8 boundaries; full detail stays in
+  the journal. Oversized retained replies return an explicit error rather than
+  dropping a durable operation's acknowledgement.
+- Capacity counts pending requests, including held/preparing work, not terminal
+  history. Explicit `Retire` releases request-owned roots idempotently; unknown
+  attempts are successful no-ops. The archive exposes status and blocks
+  resubmission until release is durable. Retirement rejects live planners,
+  running interests, and fence owners. Failed releases remain retryable after
+  restart. Other requests and caller attempts keep their own pins; backends
+  without scoped release keep roots.
+  Activation tombstones prevent retirement from promoting older requests.
+- Dispatch only ready frontier goals. Shared-first orders pending work; bounded
+  aging eventually gives the oldest ready goal precedence. Ready roots win ties so requests finish
+  independently. Running work continues.
+- Restore-only parents prune build-only dependencies. Backends must prevent
+  restoration from compiling source. Static named multi-output graphs work;
+  unsupported forms return explicit errors. Joins change only needed outputs:
+  unselected siblings and pruned dependencies cannot reclassify another request's
+  pending source work. First use of an output can replace an unused plan.
+- One derivation's named outputs occupy at most one worker at a time. On completion, recheck
+  sibling outputs in the store before scheduling again. Shared-build priority counts each
+  admitted request once across those outputs; restoration keeps exact-output priority.
+- Disconnect detaches; cancellation removes one request's interests. Running goals
+  finish, including work others still need. Failures propagate only through required
+  dependencies; independent branches continue. Explicit retry returns to held
+  admission. When retrying shared failures, other failed requests keep their
+  terminal outcomes and capacity accounting until they explicitly retry, even
+  after restart or successful shared reconstruction.
+- Before dispatch, journal worker receipts with monotonically increasing
+  generations. On restart, reconcile store validity and retained GC roots before
   redispatch. Old acknowledgements cannot complete a new generation.
-- Source and requested-derivation roots are retained before journal admission;
-  outputs are rooted in a shared namespace only once they exist. Startup and
-  retirement prune roots no journaled request or node owns. History is bounded:
-  a startup discard removes `archive/` and legacy `rollovers/`, and retirement
-  removes its archive once the release is durable.
+- Retain source and requested-derivation roots before journal admission. Root
+  existing outputs in a shared namespace. Startup and retirement prune roots no
+  journaled request or node owns. Retirement removes its archive when release
+  is durable, bounding history.
 - The newest submitted activating request supersedes older requests for the same
   target. Build-only requests do not supersede. Frontends authorize immediately
   before mutation under their shared target activation lease.
 
 ## Builder activation fence
 
-`Fence` atomically closes dispatch while intake remains available. The caller
-waits a bounded time for affected workers to drain, acquires the existing target
-lease, activates, reconciles the backend/policy, and releases the exact fence
-token. A timeout or failed activation retains the fence until the owner verifies
-the outcome and explicitly releases it. `release-fence` is idempotent: a token
-which no longer holds the fence is already released.
+`Fence` atomically stops dispatch, not intake. The caller waits a bounded time
+for affected workers to drain, takes the existing target lease, activates,
+reconciles the backend/policy, and releases the exact token. Timeout or failed activation
+does not itself release the fence; the owner must verify the outcome before explicit release.
+`release-fence` treats a token that no longer holds the fence as already released.
 
-A fence records a deadline (`fenceSeconds`, default 3600). Every scheduling tick
-and startup drops an expired fence and dispatch resumes, so a dead owner cannot
-block builders forever; the same attempt refreshes the deadline while it still
-holds the fence, and another attempt is refused. The drain deadline also bounds
-socket connection, request delivery and status replies; slow or partial replies
-cannot extend it. Zero wait permits a five-second fence round trip but never
-waits for workers. An ambiguous fence reply requires inspection of that request's
-existing fence before retrying.
+Fences record a deadline (`fenceSeconds`, default 3600). Each scheduling tick
+and startup drops expired fences and resumes dispatch, so dead owners cannot
+block builders forever. The holding attempt refreshes its deadline; other
+attempts are refused. The drain deadline bounds socket connection, request
+delivery, and status replies even with slow or partial replies. Zero wait allows
+a five-second fence round trip but no worker wait. After an ambiguous reply,
+inspect the request's existing fence before retrying.
 
 ## Crash-only policy changes
 
-The journal is bound to one builder policy and is not recovery evidence. When the
-service restarts with another protocol version, policy or aging value, an
-interrupted online handover marker, or an unparsable journal, the coordinator logs
-one line naming the old version, policy, request count and fence, then removes the
-journal, `rollover.json`, `archive/` and `rollovers/`. It starts an empty train and
-prunes every coordinator-owned request/output root the fresh journal does not own;
-caller-owned `attempts/` roots and `preparation/` are untouched. A deployment that
-changes policy therefore only needs an ordinary unit restart, and a stale fence
-cannot block dispatch forever. Clients told their coordinator runs another policy
-or protocol see `runtime::POLICY_CHANGED` (`runtime::is_policy_changed`).
+The journal caches scheduling state for one builder policy, not recovery
+evidence; Nix already deduplicates store outputs. Startup resets on a protocol
+mismatch, a journal-version mismatch (including a v2 journal), a policy or aging value, an interrupted
+online handover marker, or an unparsable journal. The coordinator logs the old
+version, policy, request count, and fence on one line, then removes the journal,
+`rollover.json`, `archive/`, and legacy `rollovers/`. It starts empty and prunes
+all coordinator-owned request/output roots absent from the fresh journal.
+Caller-owned `attempts/` roots and `preparation/` stay intact. Policy changes
+need only an ordinary unit restart. Policy or protocol mismatch returns
+`runtime::POLICY_CHANGED` (`runtime::is_policy_changed`) to clients.
 
 ## Preparation receipts
 
-Evaluation keys include frozen source/input identity, attribute, evaluator and
-settings. Cargo keys include immutable source, lockfile, toolchain, target,
-features, exact command and effective environment. Per-key kernel leases own
-tasks; only passed evidence is reusable. Skips, failures and interruptions are
-distinct and are not stored as passes. Evaluation leases are acquired only
-inside the work callback and released before Cargo or realization.
+Evaluation keys cover frozen source/input identity, attribute, evaluator, and
+settings. Cargo keys cover immutable source, lockfile, toolchain, target,
+features, exact command, and effective environment. Per-key kernel leases own
+tasks. Reuse only passes; skips, failures, and interruptions are distinct and
+never count as passes. Acquire evaluation leases only inside the work callback
+and release before Cargo or realization.
 
 ## Verification and rollout
 
@@ -128,9 +117,9 @@ durable and expiring fences, foreign-journal discard with history and root
 pruning, bounded retirement archives, restart reconciliation, typed policy
 mismatch and preparation reuse.
 
-These fixtures establish scheduling and lifecycle behavior. Real Nix dispatch,
-builder-host activation and performance require the integration gate. Compare
-per-host candidate/deployment latency, total completion time, preparation work,
-overhead, resource pressure and fairness against sequential rebuilds and ordinary
-concurrent Nix requests with identical source/cache conditions. Nix already
-reuses identical store outputs; no throughput gain is claimed from these tests.
+Fixtures verify scheduling and lifecycle, not throughput gains. Qualifying real Nix
+dispatch, builder-host activation, and performance requires the integration gate. Compare
+per-host candidate/deployment latency, total completion time, preparation,
+overhead, resource pressure, and fairness against sequential rebuilds and
+ordinary concurrent Nix requests with identical source/cache conditions. Nix
+already reuses identical store outputs.
