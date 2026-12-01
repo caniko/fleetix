@@ -1,22 +1,19 @@
-| `workflow:<coordinate>#<path>` | `workflow`; one CI workflow file |
 # Supply facts
 
-`fleetix::supply` merges versioned supply-chain facts into one graph and reports
-which upgrade paths cover each usage, and why the uncovered ones need work.
-Facts are runtime observations, not topology: producers write them, fleetix
-merges them, and nothing is committed to the topology.
+`fleetix::supply` merges versioned facts into a graph of upgrade paths and
+coverage gaps, with reasons for uncovered usages. Producers write runtime
+observations; Fleetix merges them without committing facts to topology.
 
-Fleetix owns the envelope (`fleetix.supply-facts.v1`) and the generic rules.
-Producers own their vocabularies: usage kinds, attributes and blocker codes.
-For example, Simit emits `simit.usage-facts.v1` with its capability matrix, and
-a fleet operator emits an overlay (`canix.supply-overlay.v1`) with enrollment
-policy and receipts. Fleetix never interprets a producer's usage kinds.
+Fleetix owns `fleetix.supply-facts.v1` and the generic rules. Producers own
+usage kinds, attributes and blocker codes: Simit emits `simit.usage-facts.v1`
+with its capability matrix; an operator emits `canix.supply-overlay.v1` with
+enrollment policy and receipts. Fleetix never interprets producer usage kinds.
 
 ## Document
 
-Every document is one JSON object. `fleetix::supply::parse` also accepts a JSON
-array of documents. Unknown fields and any other `contract` value are rejected,
-so a reader never misreads a newer contract.
+`fleetix::supply::parse` accepts one JSON object per document or a JSON array
+of documents. It rejects unknown fields and other `contract` values rather than
+misreading a newer contract.
 
 ```json
 {
@@ -39,15 +36,13 @@ so a reader never misreads a newer contract.
 | capability | `usageKind`, `match` (string map), `path`, `via`, `lands`, `orchestrator?`, `status` (`implemented`, `planned` or `unsupported`), `blocker?`, `reason`, `fallback?` |
 | error | `subject` (a node id or input path), `code`, `message` |
 
-`observedAt` is RFC 3339 UTC. `nodes`, `edges`, `capabilities`, `errors` and
-`usageKinds` default to empty, and `attrs`, `expects` and `blockers` too.
+`observedAt` is RFC 3339 UTC. `nodes`, `edges`, `capabilities`, `errors`,
+`usageKinds`, `attrs`, `expects` and `blockers` default to empty.
 
-`usageKinds` scopes the document's vocabulary: when it is non-empty, every
-capability row must name one of its kinds, and `parse` rejects the document
-otherwise. An empty (or omitted) `usageKinds` keeps the legacy behaviour where
-a row applies to every usage of its kind. This closes the cross-producer hole
-where one producer's `flake-input` row silently covered another producer's
-usage.
+With nonempty `usageKinds`, `parse` rejects the entire document if any capability row names a kind outside the
+document's vocabulary, preventing one producer's `flake-input` row from silently
+covering another's usage. Empty or omitted `usageKinds` preserves legacy
+behavior: a row applies to every usage of its kind.
 
 ### Node ids
 
@@ -62,24 +57,22 @@ usage.
 | `orchestrator:<kind>/<name>` | `orchestrator` |
 | `workflow:<coordinate>#<path>` | `workflow`; one CI workflow file |
 
-The host part of a coordinate is case-insensitive and is stored lowercase;
-owner and name keep their spelling.
+Coordinate hosts are case-insensitive and stored lowercase; owner and name
+keep their spelling.
 
-Fleetix reads only these attributes and edges:
+Coverage rules read only these attributes and edges:
 
 - `usage` nodes: `attrs.usageKind` (required) and `attrs.state` (`current`,
-  `drift`, `hand-rolled`, `absent` or `unknown`). Usages in state `absent` are
-  skipped.
+  `drift`, `hand-rolled`, `absent` or `unknown`). Fleetix skips `absent` usages.
 - `repo` nodes: the string attributes named by capability `match` keys, such as
   `forge`, `ciTarget` and `landing`.
 - `enrolledIn` edges from a `repo` to an `orchestrator`, with `attrs.enabled`
-  and optional `attrs.reason` and `attrs.blocker`. Other edge kinds, such as
-  `uses`, `contains`, `pins`, `runsOn` and `via`, can be walked but carry no
-  rule.
+  and optional `attrs.reason` and `attrs.blocker`. Other edges (`uses`,
+  `contains`, `pins`, `runsOn`, `via`) can be walked but carry no rule here.
 
 ### Producers and aliases
 
-A producer declares itself with `producer:<coordinate>` and these attributes:
+Declare a producer with `producer:<coordinate>` and these attributes:
 
 | Attribute | Meaning |
 | --- | --- |
@@ -87,100 +80,94 @@ A producer declares itself with `producer:<coordinate>` and these attributes:
 | `defaultBranch` | The branch observations and landing should follow |
 | `tip` | The current producer revision, when known |
 
-`build` folds aliases into the producer's canonical coordinate before merging.
-Every node id and edge endpoint that embeds an aliased coordinate (`repo:`,
-`producer:`, `usage:<coordinate>#…`, `workflow:<coordinate>#…`,
-`rev:<coordinate>@…`) is rewritten, so `codeberg.org/caniko/rs-harbor` and
-`github.com/caniko/rs-harbor` join `github.com/caniko/harbor-rs`. Alias chains
-resolve transitively; one alias declared by two producers is a
-`contract-conflict` and resolves to the lexicographically first canonical
-coordinate.
+Before merging, `build` rewrites aliased coordinates in all node IDs and edge
+endpoints (`repo:`, `producer:`, `usage:<coordinate>#…`,
+`workflow:<coordinate>#…`, `rev:<coordinate>@…`) to the canonical coordinate.
+Thus `codeberg.org/caniko/rs-harbor` and `github.com/caniko/rs-harbor` join
+`github.com/caniko/harbor-rs`. Aliases resolve transitively. Two producers
+claiming one alias cause a `contract-conflict`; the lexicographically first
+canonical coordinate wins.
 
 ## Observation
 
-`supply::observe(root, repos)` reads each repository's committed
-`flake.lock` and `Cargo.lock` with `git show` against `origin/HEAD` (falling
-back to the declared default branch, then `HEAD`). There is no network access
-and no Nix evaluation, so an uncommitted or stashed lock file never enters the
-facts. A missing lock file means no usages; a git or parse failure becomes a
-`FactError` for that repository and the other repositories are still observed.
+`supply::observe(root, repos)` reads committed `flake.lock` and `Cargo.lock` via
+`git show`: try `origin/HEAD`, then the declared default branch, then `HEAD`.
+No network, Nix evaluation, or uncommitted or stashed locks. A missing lock
+yields no usages; a git or parse failure records a `FactError` and observation
+continues for other repositories.
 
-`repos` is a list of `{coordinate, relativePath, defaultBranch?}`; the CLI and
-MCP server read the same shape from an inventory document. Observation emits:
+`repos` lists `{coordinate, relativePath, defaultBranch?}`; the CLI and MCP
+server use the same inventory shape. Observation emits:
 
 - one `repo:<coordinate>` node with `attrs.relativePath`;
-- one usage per git or github input, `usage:<repo>#flake-input:<input>` with
+- one usage per git or github input: `usage:<repo>#flake-input:<input>` with
   `usageKind: "flake-input"`, `path`, `input`, `direct`, `lockedRev` and
-  `state: "unknown"`. A direct input is keyed and named by its root input. Lock
-  node keys (`nixpkgs_10`) renumber whenever a lock changes, so all transitive
-  pins of one producer in a repository share one usage,
-  `usage:<repo>#flake-input:transitive:<producer>`, with `direct: false`,
-  null `input` and `lockedRev`, and one `pins` edge per revision. `build`
-  folds producer aliases inside that locator too. Array-valued root inputs are `follows` and are not producers.
-  A direct input also carries `follows`: the input names the repository's own
-  follows declarations reach through it (`["git-hooks"]` for
-  `follows = "harbor-rs/git-hooks"`). Follows paths inside the input's own
-  subtree are the producer's and are left out;
+  `state: "unknown"`. The root input supplies a direct input's key and name.
+  Lock keys (`nixpkgs_10`) renumber when locks change, so transitive pins share
+  `usage:<repo>#flake-input:transitive:<producer>` per repository and producer:
+  `direct: false`, null `input` and `lockedRev`, one `pins` edge per revision.
+  `build` resolves producer aliases in that locator too. Array-valued root
+  inputs are `follows`, not producers. A direct input's `follows` lists the
+  input names the repository's own declarations reach through it
+  (`["git-hooks"]` for `follows = "harbor-rs/git-hooks"`), excluding the
+  producer's declarations in that input's subtree;
   `path` inputs are never producers;
-- one usage per Cargo git dependency, `usage:<repo>#cargo-git:<package>`, with
+- one usage per Cargo git dependency: `usage:<repo>#cargo-git:<package>` with
   `path: "Cargo.lock"` and the same revision attribute;
 - `uses` (repository to usage) and `pins` (usage to
   `rev:<producer>@<revision>`) edges.
 
 Coordinates come from the lock's `original` spec, falling back to `locked`.
-`git+`, `ssh://git@`, scp-style `git@host:owner/name`, query strings and a
-`.git` suffix are stripped. Observation does not apply aliases: that is
-`build`'s job, so producer facts decide how names join.
+Observation strips `git+`, `ssh://git@`, scp-style `git@host:owner/name` syntax,
+queries and `.git` suffixes. Only `build` applies aliases, so producer facts
+decide how names join.
 
 ## Snapshots and consumers
 
 `store_path(root)` is
 `$XDG_STATE_HOME/fleetix/supply/<sha256(root) first 16 hex>/graph.json`
-(`~/.local/state` when `XDG_STATE_HOME` is unset). `save_snapshot` writes it
-atomically; `load_snapshot` reads it back. `diff(previous, next)` returns
-`fleetix.supply-diff.v1`: per producer, `added`, `removed` and
-`revisionChanged` maps keyed by usage id, with the revisions each side pinned.
+(`~/.local/state` if `XDG_STATE_HOME` is unset). `save_snapshot` writes
+atomically; `load_snapshot` reads it. `diff(previous, next)` returns
+`fleetix.supply-diff.v1`: per-producer `added`, `removed` and `revisionChanged`
+maps keyed by usage id, with each side's pinned revisions.
 
 `consumers(graph, producer, target)` returns `fleetix.supply-consumers.v1`.
 Each item is `{coordinate, relativePath, usage, input, direct, lockedRevs,
-target, behind}`. The producer may be an alias; it resolves to the canonical
-coordinate. `behind` is true when a target revision is given and the usage does
-not pin it. `fleetix_supply_consumers` exposes the same query over MCP.
+target, behind}`. Producer aliases resolve to canonical coordinates. `behind`
+requires a supplied target revision the usage doesn't pin. MCP:
+`fleetix_supply_consumers`.
 
-`check_follows(root, graph, &mut report, fetch)` then checks each behind direct
-consumer: every name in its `follows` must be a root input in the producer's
-`flake.lock` at the target, read with `git show <target>:flake.lock` from the
-producer's observed checkout. It sets `followsCheck` to `satisfied`, `dangling`
-or `unknown`, and on `dangling` sets `blocked` to
-`dangling-follows: <input>/<name>[, ...]`, because relocking that consumer
-fails with "follows a non-existent input". A target missing from the checkout
-is fetched from `origin` when `fetch` is set (objects only, 60 s bound). A
-producer with no observed checkout, such as a superproject component, is read
-from a bare cache repository beside the snapshot,
-`producers/<sha256(coordinate)>.git`: `fetch` fills it with the target commit
-(shallow, blobless, then the lock blob) from `https://<coordinate>.git`, trying
-each alias in turn when that fails, and only for a `host/owner/repo`
-coordinate; without `fetch` the cache answers only for commits it already
-holds. If the lock stays unreadable (no such revision, no `flake.lock`, no
-checkout and nothing cached) the check is `unknown`, blocks nothing, and the
-report's `followsUnknown` says why.
+`check_follows(root, graph, &mut report, fetch)` checks behind direct consumers.
+Each `follows` name must be a root input in the producer's `flake.lock` at the
+target (`git show <target>:flake.lock` in the observed checkout). `followsCheck`
+is `satisfied`, `dangling` or `unknown`. A `dangling` result sets `blocked` to
+`dangling-follows: <input>/<name>[, ...]`: relocking fails with "follows a
+non-existent input".
 
-`WorkItems` is the `fleetix.supply-work-items.v1` handoff from that query to an
-operator-configured landing command:
-`{contract, producer, target, items}` where each item is
-`{coordinate, relativePath, input, target}` for a direct consumer behind the
-target that `check_follows` did not block. `producer` and `target` are the resolved coordinate and revision. The
-library builds and serializes the document; writing the file and running the
-command belong to the caller (`fleetix_supply_land` stores it next to the
-snapshot). Fleetix assigns no meaning to the landing command's output.
+With `fetch`, the check fetches missing checkout targets from `origin` (objects
+only, 60 s bound). Without an observed checkout (e.g. a superproject component),
+it uses the bare cache beside the snapshot, `producers/<sha256(coordinate)>.git`.
+For `host/owner/repo` coordinates only, `fetch` populates it from
+`https://<coordinate>.git` (shallow, blobless target, then lock blob), trying
+aliases in turn on failure. Without `fetch`, that bare cache answers only for commits it already holds.
+Unreadable locks (missing revision, missing `flake.lock`, or no checkout and
+empty cache) yield `unknown` and block nothing; `followsUnknown` explains why.
+
+`WorkItems` hands `fleetix.supply-work-items.v1` to an operator-configured
+landing command: `{contract, producer, target, items}` with the resolved
+`producer` coordinate and `target` revision. Each item
+`{coordinate, relativePath, input, target}` describes a behind direct consumer
+not blocked by `check_follows`. The library builds and serializes the handoff;
+the caller writes it and runs the command
+(`fleetix_supply_land` writes it beside the snapshot). Fleetix doesn't interpret
+the command's output.
 
 ## Topology supply
 
-The topology declares the shared supply that facts join against: runner pools,
-binary caches and agent-minute budgets. A pool or cache can name the
-`services.catalog` entry that operates it. `metered` marks a pool whose minutes
-are billed. A budget gives a monthly allowance shared by its pools. Forges and
-repositories never enter topology.
+Facts join topology's shared runner pools, binary caches and agent-minute
+budgets. Forges and repositories stay out of topology. Pools and caches can
+name their `services.catalog` operator. `metered` marks billed pools; pools
+share their budget's monthly allowance.
 
 ```pkl
 supply = new S.Supply {
@@ -201,91 +188,81 @@ supply = new S.Supply {
 }
 ```
 
-Validation reports `supply.unknown_service` for a service missing from the
-catalog, `supply.duplicate_runner_label` when one forge host's label is
-declared more than once, and `supply.unknown_budget_pool` for a budget pool
-that is not declared.
+Validation reports `supply.unknown_service` for missing catalog services,
+`supply.duplicate_runner_label` for repeated labels on one forge host, and
+`supply.unknown_budget_pool` for undeclared budget pools.
 
 ## Rules
 
-- **R1 merge.** Nodes merge by id, and edges by `(from, to, kind)`. A null
-  attribute means unknown: it neither sets nor contradicts a value. A different
-  kind, or a different non-null value for a known attribute, keeps the first
-  value and reports `contract-conflict`. Expectations, blockers, capabilities
-  and errors are deduplicated.
-- **R2 selection.** For each usage and each producer, the capability rows with
-  the usage's kind whose `match` entries all equal the owning repository's
-  attributes apply. The row with the most `match` keys wins. A tie between
-  different rows is `contract-conflict`.
-- **R3 coverage.** A winning row covers the usage only when it is `implemented`
-  and `lands`. Otherwise the gap is the row's `blocker` (`no-capability` when it
-  has none), and `fallback` is appended to the reason. A usage that no row
-  applies to is `no-capability`.
-- **R4 enrollment.** A covering row that names an `orchestrator` kind also needs
-  an `enrolledIn` edge from the repository to `orchestrator:<kind>/<name>` with
-  `enabled: true`. A disabled or unflagged edge is `operator-disabled`, with the
-  edge's `reason` and its `blocker` as `subcode`. No edge is `not-enrolled`.
-- **R5 expectations.** An expectation whose attribute is still missing or null
-  after merging reports its blocker. Another producer satisfies it by setting
-  the attribute on the same node.
-- **R6 topology.** When `build` receives a topology, runner and cache nodes join
-  its `supply` section. `runner:<forgeHost>/<label>` needs a runner pool on that
-  forge host that offers the label, and `cache:<name>` needs that cache.
-  Otherwise the node reports `unknown-runner` or `unknown-cache` once for each
-  repository with an edge to it, or once without a repository when none has.
-  Without a topology, nothing is joined.
-- **R7 pass-through.** Node blockers become gaps. Their owner defaults to the
-  producer.
+- **R1 merge.** Merge nodes by id, edges by `(from, to, kind)`. Null attributes
+  neither set nor contradict values. Conflicting kinds or non-null values for
+  known attributes keep the first value and report `contract-conflict`.
+  Deduplicate expectations, blockers, capabilities and errors.
+- **R2 selection.** Per usage and producer, take rows of the usage's kind whose
+  `match` entries all equal the owning repository's attributes. The row with the most `match`
+  keys wins; distinct tied rows yield `contract-conflict`.
+- **R3 coverage.** A winner covers the usage only if its status is `implemented` and `lands` is true.
+  Otherwise report the row's `blocker` (default `no-capability`), appending
+  `fallback` to the reason. No applicable row also yields `no-capability`.
+- **R4 enrollment.** A covering row naming an `orchestrator` kind needs an
+  `enrolledIn` edge from the repository to `orchestrator:<kind>/<name>` with
+  `enabled: true`. Disabled or unflagged edges yield `operator-disabled` with
+  the edge's `reason` and `blocker` as `subcode`; no edge yields `not-enrolled`.
+- **R5 expectations.** Missing or null attributes after merge report their
+  expectation's blocker. Another producer can set the attribute on the same node.
+- **R6 topology.** Given a topology, `build` joins runner/cache nodes to
+  `supply`. Match `runner:<forgeHost>/<label>` to a pool offering that label
+  on that forge host, and `cache:<name>` to that cache. Report `unknown-runner`
+  or `unknown-cache` once per repository with an edge to the unmatched node,
+  or once without a repository if none has an edge. Without a topology, R6 performs no join.
+- **R7 pass-through.** Node blockers become gaps, owned by the producer by default.
 
-A usage is covered when any producer's winning row covers it. Only an uncovered
-usage reports its rows' failures, one gap per producer.
+Any producer's winning row can cover a usage. Only uncovered usages report
+row failures, one gap per producer.
 
 ## Reports
 
 `gaps` returns `fleetix.supply-gaps.v1`:
 
 - `summary`: repository and usage counts, `covered`, and `drift` split into
-  `covered` and `uncovered`. `byBlocker` gives the distinct repositories and
-  usages per blocker. `byRepository` gives each repository's blockers.
+  `covered` and `uncovered`. `byBlocker` lists distinct repositories and usages
+  per blocker; `byRepository` lists blockers per repository.
 - `gaps[]`: `{repository, node, usageKind, blocker, subcode?, reason, owner,
   source}`. `source` is the rule family: `merge`, `capability`, `enrollment`,
-  `expectation`, `topology` or `producer`. `owner` is the producer whose fact
-  failed, or a blocker's declared owner.
-- `errors[]`: producer errors, passed through with their producer.
+  `expectation`, `topology` or `producer`. `owner` is the failing fact's
+  producer or the blocker's declared owner.
+- `errors[]`: unchanged errors with their producer.
 
-`walk` returns `fleetix.supply-path.v1`: a breadth-first walk from a node id,
-or from `repo:<id>` for a bare coordinate. It follows edges forward, or backward
-with `reverse`, up to `depth` hops. A reverse walk from a `rev:` node answers
-"who pins this revision". From a `runner:` node it answers "what depends on
-this runner".
+`walk` returns `fleetix.supply-path.v1`: breadth-first from a node id
+(`repo:<id>` for bare coordinates), forward or backward with `reverse`, up to
+`depth` hops. Walk backward from `rev:` for its pins or `runner:` for its
+dependents.
 
 ## Budgets
 
-`budget` returns `fleetix.supply-budget.v1` with one forecast per topology
-budget. It reads `workflow:<coordinate>#<path>` nodes that have a `runsOn` edge
-to a runner of one of the budget's pools:
+`budget` returns `fleetix.supply-budget.v1`, one forecast per topology budget.
+It reads `workflow:<coordinate>#<path>` nodes with a `runsOn` edge to a runner
+in any of the budget's pools:
 
 - `attrs.observed`: `{windowDays, runs, agentMinutes, byLane, failedMinutes,
-  killedMinutes}`, for example from an operator's CI observation overlay.
-  `byLane` maps lanes such as `push:default`, `push:branch` and `pull_request`
-  to minutes. A workflow without `observed` adds nothing. Unknown keys in `observed` or
-  `triggers`, negative values and a non-positive `windowDays` are errors; an
-  omitted `windowDays` means 30. Minutes are per workflow, not per
-  pool: a workflow whose jobs run on several pools counts in full toward each
-  budget it touches, so the forecast is an upper bound for such workflows.
-- `attrs.triggers`: `{events, branches}`, the static triggers, for example
-  from Simit. Empty `branches` means push runs on any branch.
+  killedMinutes}`, e.g. from an operator's CI observation overlay. `byLane`
+  maps lanes (`push:default`, `push:branch`, `pull_request`) to minutes.
+  Missing `observed` contributes nothing. Reject unknown keys in `observed`
+  or `triggers`, negatives and non-positive `windowDays` (default 30). Minutes
+  are per workflow, not per pool: full multi-pool minutes count toward each
+  budget touched, making those forecasts upper bounds.
+- `attrs.triggers`: static `{events, branches}`, e.g. from Simit. Empty
+  `branches` means push runs on any branch.
 
-`observedMinutes` scales each workflow to 30 days. `updaterMinutes` adds
-planned qualification runs: a workflow on a metered pool whose repository has
-an enabled `enrolledIn` edge to the given orchestrator kind costs
-`runsPerUpdate` × its average minutes per run × updates per month.
-`runsPerUpdate` is an attribute of the orchestrator node and defaults to 2.
-`forecastMinutes` is their sum. `utilization` is the forecast divided by
-`minutesPerMonth`.
+`observedMinutes` scales workflows to 30 days. `updaterMinutes` adds planned
+qualification for workflows on metered pools whose repository has an enabled
+`enrolledIn` edge to the given orchestrator kind: `runsPerUpdate` × average
+minutes per run × monthly updates. The orchestrator node's `runsPerUpdate`
+defaults to 2. `forecastMinutes` sums both; `utilization` divides the forecast
+by `minutesPerMonth`.
 
-Candidates are ranked by estimated savings. One workflow's estimates can
-overlap, so don't add them up.
+The report ranks candidates by estimated savings; estimates within a workflow can overlap,
+so don't add them.
 
 | Rule | Applies when | Savings |
 | --- | --- | --- |
@@ -307,31 +284,30 @@ fleetix supply diff --from GRAPH --to GRAPH [--format human|json]
 ```
 
 Each `--facts` file holds one document or a JSON array of documents.
-`--topology` loads and validates a Pkl topology for R6 and budgets.
-`--max-age-days` warns on stderr about documents observed longer ago than that.
+`--topology` loads and validates Pkl for R6 and budgets. `--max-age-days` warns
+on stderr when a document's observation exceeds the age limit.
 The `observe` inventory is
 `[{"coordinate": "...", "relativePath": "...", "defaultBranch": "..."}]`
-(`defaultBranch` optional); `--facts` merges producer documents with the
-observation. With `--store`, the snapshot is written and the diff against the
-previous snapshot is printed (an empty previous graph on the first run).
-`consumers --root DIR` reads the snapshot that `observe --root DIR --store`
-saved, so no facts file is needed after a refresh.
+(`defaultBranch` optional). `--facts` merges producer documents with the
+observation. `--store` saves it and prints the diff against the prior snapshot
+(empty previous graph on first run). `consumers --root DIR` reads the snapshot
+from `observe --root DIR --store`; no facts file is needed after a refresh.
 `diff` reads two stored `fleetix.supply-graph.v1` documents.
 
-Human output is Markdown tables. `--format json` prints the
+Human output uses Markdown tables. `--format json` prints the
 `fleetix.supply-gaps.v1`, `fleetix.supply-path.v1`,
 `fleetix.supply-budget.v1`, `fleetix.supply-diff.v1` or
-`fleetix.supply-consumers.v1` report. `graph` prints the merged graph,
-including merge conflicts and its contract, as `fleetix.supply-graph.v1` JSON;
+`fleetix.supply-consumers.v1` report. `graph` prints `fleetix.supply-graph.v1`
+JSON with the merged graph, its contract and merge conflicts;
 `observe --store --format json` prints `{"graph": ..., "diff": ...}`.
 
-Exit codes: 2 for a document that is not valid facts, an unreadable inventory
-or graph, or a budget without a topology; 3 for an unreadable file; 4 for an
-unknown `path` node; and 1 for a topology that fails to evaluate.
+Exit codes: 1 for topology evaluation failure; 2 for invalid facts, unreadable
+inventory/graph or budget without topology; 3 for unreadable file; 4 for
+unknown `path` node.
 
 ## Recommended blocker vocabulary
 
-Producers may define their own codes. These are the shared meanings.
+Producers may add codes beyond this shared vocabulary.
 
 | Blocker | Meaning | Usual source |
 | --- | --- | --- |

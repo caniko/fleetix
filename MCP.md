@@ -1,12 +1,11 @@
 # Shared MCP adapters
 
-For the optional composable Rust protocol server and `fleetix mcp-serve`, see
-[MCP server](MCP_SERVER.md). The adapters below manage client registrations;
-they do not execute tools.
+These adapters manage client registrations, not execution. See
+[MCP server](MCP_SERVER.md) for the optional composable Rust server and the `fleetix mcp-serve` CLI.
 
-Fleetix owns the server contract, client dialects, and managed-entry writer.
-Consumers own server packages, endpoints, credentials, and enablement. The opt-in
-module is independent of inference services and OpenPencil.
+Fleetix owns the server contract, dialects and managed-entry writer; consumers
+own packages, endpoints, credentials and enablement. The module is opt-in and
+independent of inference services and OpenPencil.
 
 ```nix
 {
@@ -35,17 +34,16 @@ module is independent of inference services and OpenPencil.
 
 ## Contract
 
-Exactly one of `command` (stdio) and `url` (Streamable HTTP) is required.
-`args`, `env` and `cwd` apply to stdio; `headers` applies to HTTP. `enabled`
-controls connection. `harnesses = [ "codex" ]` limits projection to named
-clients (`null` selects all). `overrides.<harness>` changes canonical fields
-before rendering. Millisecond timeouts become seconds for Codex and Hermes.
-Unsupported timeouts or working directories fail evaluation; explicitly override
-them to `null` if the client's default is acceptable.
+Set exactly one of `command` (stdio: `args`, `env`, `cwd`) and `url`
+(Streamable HTTP: `headers`). `enabled` controls connection.
+`harnesses = [ "codex" ]` selects named clients (`null` selects all).
+`overrides.<harness>` changes canonical fields before rendering. The renderer converts
+millisecond timeouts to seconds for Codex and Hermes. Unsupported timeouts or working directories
+fail evaluation; explicitly override to `null` to accept client defaults.
 
 Dialects: OpenCode V2, Codex, Claude Code, OMP, Gemini CLI, Antigravity, Kiro,
-Copilot CLI, Zed and Hermes. Clients without a persistent disable field
-(Claude, Gemini, Antigravity, Copilot, Hermes) omit disabled servers.
+Copilot CLI, Zed and Hermes. Rendering omits disabled servers for clients
+without a persistent disable field (Claude, Gemini, Antigravity, Copilot, Hermes).
 
 Secrets stay outside the store:
 
@@ -62,62 +60,57 @@ servers.remote = {
 };
 ```
 
-Home Manager MCP helpers wrap runtime environment files, with native file
-interpolation for OpenCode. Environment-backed headers use each supported
-client's reference syntax. Other clients reject those references. OAuth and
-client-specific settings belong in `overrides.<client>.extraSettings`;
-authentication state remains client-owned.
+Home Manager wraps runtime environment files (native interpolation for OpenCode).
+Environment-backed headers use client references; unsupported clients reject them.
+Set OAuth/client options in `overrides.<client>.extraSettings`; clients own auth state.
 
 ## Delivery and extension
 
 - `native`: one Home Manager owner for OpenCode, OMP or Zed.
 - `merge`: owned entries in writable strict JSON or TOML.
-- `export`: `fleetix.mcp.rendered.<harness>` for another native owner, including
-  Hermes services and clients whose entire config is already managed.
+- `export`: `fleetix.mcp.rendered.<harness>` for another native owner (e.g.
+  Hermes services or clients with fully managed config).
 
-Do not combine merge delivery with a declarative owner. JSONC destinations
-require native/export delivery. Pure consumers use `inputs.fleetix.lib.mcp.render
-{ harness; servers; }` for documents or `renderServers` for server maps. Pure
-rendering accepts literal environment strings; file wrapping needs Home Manager.
+Never merge into declaratively owned config. JSONC needs native/export.
+Pure rendering: `inputs.fleetix.lib.mcp.render
+{ harness; servers; }` for documents, `renderServers` for server maps.
+Use literal environment strings; file wrapping needs Home Manager.
 
 [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) defaults to
-`~/.gemini/config/mcp_config.json`. For a T3 Code ACP profile, set
-`fleetix.mcp.harnesses.antigravity.configPath` to the profile's absolute
-`config/mcp_config.json` path and use `delivery = "merge"`.
+`~/.gemini/config/mcp_config.json`. For T3 Code ACP, set
+`fleetix.mcp.harnesses.antigravity.configPath` to the absolute profile
+`config/mcp_config.json` path and `delivery = "merge"`.
 
-A client sharing a dialect needs a harness entry with `dialect`, `root`,
-`configPath`, `format` and `delivery`. A new dialect belongs in `lib/mcp/` with
-fixtures in `tests/mcp.nix`; server declarations need no changes. Catalogue data
-lives in `lib/mcp/Harnesses.pkl`; regenerate with
+Reuse a dialect with a harness entry containing `dialect`, `root`, `configPath`,
+`format` and `delivery`. Add new dialects in `lib/mcp/` and fixtures in
+`tests/mcp.nix`; server declarations stay unchanged. Edit the catalogue
+`lib/mcp/Harnesses.pkl`, then run
 `fleetix pkl-to-nix lib/mcp/Harnesses.pkl lib/mcp/harnesses.nix`, then treefmt.
 
 ## Writable configuration
 
 `fleetix mcp --manifest plan.json --state /absolute/state.json --dry-run`
-reports changes without writes; omit `--dry-run` to apply. Version-1 manifests
-contain `targets` with `name`, absolute `path`, `format`, nonempty `root` path,
-and rendered `servers`. Home Manager exposes `fleetix.mcp.manifest` and runs
-the writer after linking the generation.
+previews changes without writes; omit `--dry-run` to apply. Version-1 `targets`:
+`name`, absolute `path`, `format`, nonempty `root` path, rendered `servers`.
+Home Manager exposes `fleetix.mcp.manifest` and writes after generation linking.
 
-The ledger contains ownership hashes, never credential values. Identical
-pre-existing entries can be adopted. Different existing entries or edits to
-owned entries cause conflicts. Resolve the specific entry rather than deleting
-the ledger. `adopt` explicitly transfers ownership of selected keys during
-migration; `retire` removes a legacy key only for a matching executable suffix
-and argument prefix.
+The ledger holds ownership hashes, not credentials. The writer can adopt
+identical existing entries; differing entries and edits to owned entries
+conflict. Fix the entry, not the ledger. For migration, `adopt` explicitly
+transfers ownership of selected keys; `retire` removes legacy keys only on
+matching executable suffix and argument prefix.
 
-All destinations are parsed and conflicts checked before writes. A persistent
-kernel lock serializes the writer; atomic replacements preserve permissions.
-A zero-byte JSON placeholder is treated as an empty object; malformed non-empty
-JSON is rejected.
-A journal accepts pre/post-write values after interruption. Unrelated JSON
-values and TOML settings/comments survive; unchanged files retain their bytes.
-Symlinks are refused. Observed concurrent client edits abort; clients do not share
-this lock, so this is not a multi-file transaction with arbitrary client writes.
+The writer parses all destinations and checks conflicts before writing.
+A persistent kernel lock serializes writers; atomic replacements preserve
+permissions. Zero-byte JSON means an empty object; malformed non-empty JSON
+fails. The journal accepts pre/post-write values after interruption. Unrelated
+JSON values, TOML settings/comments and unchanged file bytes survive. The writer
+rejects symlinks and aborts on observed concurrent client edits. Clients don't
+share the lock: no multi-file transaction with arbitrary client writes.
 
-Disable a harness or remove servers while leaving `fleetix.mcp.enable = true`
-for one activation to prune owned entries. Removing the module cannot run
-cleanup. Removing auto-detected executables also prunes their entries.
+To prune owned entries, disable a harness or remove servers and keep
+`fleetix.mcp.enable = true` for one activation. Removing the module skips
+cleanup; removing auto-detected executables also prunes their entries.
 
 ## Validation
 
