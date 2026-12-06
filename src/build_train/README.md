@@ -86,8 +86,9 @@ The journal caches scheduling state for one builder policy, not recovery
 evidence; Nix already deduplicates store outputs. Startup resets if the journal
 version differs (including a v2 journal), the policy or aging value differs,
 an interrupted online handover marker exists, or the journal cannot be parsed.
-The coordinator logs the old version, policy, request count, and fence on one
-line, then removes the journal, `rollover.json`, `archive/`, and legacy
+The coordinator logs the discard: version, policy, request count, and fence
+for a readable journal, or the reason otherwise. It removes the journal,
+`rollover.json`, `archive/`, and legacy
 `rollovers/`. It starts empty and prunes all coordinator-owned request/output
 roots absent from the fresh journal.
 Caller-owned `attempts/` roots and `preparation/` stay intact. Policy changes
