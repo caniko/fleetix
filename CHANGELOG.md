@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Update the native build train's `nix-manager-core` dependency to resolve
+  RUSTSEC-2026-0620.
+
 ## [0.17.0] - 2026-11-25
 
 ### Added
