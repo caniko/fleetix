@@ -1,13 +1,13 @@
 # Service profiles and Gatus
 
-`Services.catalog` describes logical services independently of a dashboard.
-The catalog key and each key under `health` are stable service/check identifiers.
-Profiles own references to existing `endpoints` and `httpSites`, a display name,
-category, disclosure level, optional domain affiliation, and lifecycle.
+`Services.catalog` defines dashboard-independent services. Catalog and `health`
+keys are stable service/check IDs, respectively. Profiles own references to
+existing `endpoints` and `httpSites`, display name, category, disclosure,
+optional domain affiliation, and lifecycle.
 
-Each active service needs health checks or an explicit `exclusionReason`.
-`planned`, `retired`, and `on-demand` services require a reason and are excluded
-from continuous monitoring. An idle on-demand job is not a failed daemon.
+Active services need checks or explicit `exclusionReason`. `planned`, `retired`,
+and `on-demand` services need a reason and skip continuous monitoring. Idle
+on-demand jobs aren't failed daemons.
 
 ## Health contracts
 
@@ -20,23 +20,20 @@ from continuous monitoring. An idle on-demand job is not a failed daemon.
 | `job` | Successful normal exit of a service within `maxAgeSeconds`, observed since boot |
 | `contract` | A caller-supplied evaluator for an existing named health contract |
 
-Unit checks measure process state. HTTP `/` checks measure the served website.
-Neither implies database readiness. Use protocol-specific readiness endpoints,
-body assertions, or an existing application health contract for that claim.
-Job evidence is deliberately conservative: missing evidence after reboot,
-running jobs, signals, failed executions, and expired evidence are unhealthy.
-For backup integrity, monitor the existing backup verifier job rather than infer
-integrity from a running WAL receiver or a recent backup command alone.
-Loopback endpoint checks owned by another host are automatically collected by
-that host's publisher and rendered as external results, rather than probing a
-relay or pretending the endpoint is LAN-reachable. Their resolved target is
-literal loopback, HTTP bodies are size-bounded, and status/body/latency contracts
-are preserved. HTTPS endpoint checks use a hostname-verified site instead.
+Unit state and HTTP `/` test processes and the website, not database readiness.
+Use protocol-specific readiness endpoints, body assertions or an existing
+application health contract. For `job` checks, missing post-reboot evidence, running jobs, signals,
+failures and expired evidence are unhealthy. Monitor the existing backup
+verifier job: WAL receiver activity or a recent backup command alone isn't proof.
 
-Checks inherit profile visibility and category, with optional `visibility`,
-`category`, and `displayName` overrides. An internal profile cannot publish a
-public check. Public summaries require public HTTP sites. Diagnostic checks stay
-internal even when the same service has a public summary.
+The owning host's publisher turns remote loopback checks into external results
+automatically. It probes literal loopback, not a relay or LAN address, caps HTTP
+bodies and preserves status/body/latency contracts. HTTPS uses hostname-verified
+sites instead.
+
+Checks inherit visibility and category; optionally override `visibility`,
+`category`, or `displayName`. Internal profiles cannot publish public checks.
+Public summaries need public HTTP sites; diagnostics stay internal.
 
 ## Nix adapter
 
@@ -51,40 +48,39 @@ fleetix.lib.gatus.inventory {
 }
 ```
 
-Domain inference matches DNS label boundaries and the longest configured suffix.
-Mixed-domain services require an explicit affiliation. Domain-less services use
-`defaultDomain`. `includeInternal = true` collects internal checks from every
-domain, plus public checks affiliated with that instance's domain. The consumer
-must authenticate that instance.
+Infer domains by longest configured suffix on DNS label boundaries. Mixed-domain
+services need explicit affiliation; domain-less services use `defaultDomain`.
+`includeInternal = true` selects internal checks across all domains and public
+checks in the instance's domain. Consumers must authenticate that instance.
 
-The result contains `endpoints`, `externalChecks`, `monitors`, and documented
+The adapter returns `endpoints`, `externalChecks`, `monitors` and documented
 `excluded` entries. `gatus.coverage` reports unprofiled endpoint/site additions.
-The adapter validates raw Nix inputs too, including profiles not selected by the
-current instance. Remote loopback probes become host-local external results.
-For TLS endpoints requiring a named certificate, use a site check.
+The adapter validates raw Nix inputs, even unselected profiles. Remote loopback
+probes yield host-local external results. Check TLS endpoints needing named
+certificates via sites.
 
-Gatus derives history keys from **category and display name**, not catalog IDs.
-Keep those labels and the instance's SQLite state directory stable to retain
-history. `gatus.key` follows Gatus v5.36's trimming, lowercasing, and punctuation
-rules. The Nix adapter accepts ASCII labels because Nix cannot reproduce Go's
-Unicode case folding. External-result keys must also be URL-safe: Gatus v5.36
-does not unescape its route parameters. Monitor key collisions fail evaluation.
+Gatus keys history by **category and display name**, not catalog IDs. Keep both
+labels and the instance's SQLite state directory stable. `gatus.key` follows
+Gatus v5.36 trimming, lowercasing and punctuation. The Nix adapter accepts
+ASCII labels: Nix can't reproduce Go's Unicode case folding. Use URL-safe
+external-result keys: Gatus v5.36 doesn't unescape route parameters. Monitor
+key collisions fail evaluation.
 
 ## External-result publisher library
 
-`health::collect` accepts an explicit host, local-check selection, binary paths,
-monotonic uptime, and a contract evaluator. It never discovers global fleet state.
-The caller's contract evaluator receives a timeout budget. Deployment glue must
-bound the publisher process, including any evaluator it supplies.
+`health::collect` takes the host, local-check selection, binary paths, monotonic
+uptime and contract evaluator, without discovering global fleet state. The
+evaluator gets a timeout budget. Deployment glue must bound the publisher,
+including any supplied evaluator.
 
-`health::publish` sends bearer-authenticated external results using the rendered
-keys. Requests have timeouts, do not follow redirects or environment proxies,
-and report bounded verdicts without probe output or secret paths. Both collection
-and publication use batches of eight. An unavailable publisher is detected by
-Gatus's external-endpoint heartbeat (three polling intervals).
+`health::publish` sends bearer-authenticated external results with rendered
+keys, timeouts, no redirects or environment proxies, and bounded verdicts
+without probe output or secret paths. Collection and publication batch by eight.
+Gatus detects unavailable publishers via its external-endpoint heartbeat
+(three polling intervals).
 
-Pass credentials at runtime. The Gatus configuration can contain an environment
-placeholder; never put the credential itself in topology or a Nix derivation.
+Pass credentials at runtime. Gatus config may hold an environment placeholder,
+but never put the credential in topology or a Nix derivation.
 
 Tests: `cargo test --lib --test service_profiles --test health_publish` and
 `tests/gatus.nix` evaluated with the flake's nixpkgs library.
