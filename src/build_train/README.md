@@ -56,7 +56,7 @@ policy and deployment stages.
 - Before dispatch, journal worker receipts with monotonically increasing
   generations. On restart, reconcile store validity and retained GC roots before
   redispatch. Old acknowledgements cannot complete a new generation.
-- Retain source and requested-derivation roots before journal admission. Root
+- Journal intake before retaining source and requested-derivation roots. Root
   existing outputs in a shared namespace. Startup and retirement prune roots no
   journaled request or node owns. Retirement removes its archive when release
   is durable, bounding history.
@@ -83,12 +83,13 @@ inspect the request's existing fence before retrying.
 ## Crash-only policy changes
 
 The journal caches scheduling state for one builder policy, not recovery
-evidence; Nix already deduplicates store outputs. Startup resets on a protocol
-mismatch, a journal-version mismatch (including a v2 journal), a policy or aging value, an interrupted
-online handover marker, or an unparsable journal. The coordinator logs the old
-version, policy, request count, and fence on one line, then removes the journal,
-`rollover.json`, `archive/`, and legacy `rollovers/`. It starts empty and prunes
-all coordinator-owned request/output roots absent from the fresh journal.
+evidence; Nix already deduplicates store outputs. Startup resets if the journal
+version differs (including a v2 journal), the policy or aging value differs,
+an interrupted online handover marker exists, or the journal cannot be parsed.
+The coordinator logs the old version, policy, request count, and fence on one
+line, then removes the journal, `rollover.json`, `archive/`, and legacy
+`rollovers/`. It starts empty and prunes all coordinator-owned request/output
+roots absent from the fresh journal.
 Caller-owned `attempts/` roots and `preparation/` stay intact. Policy changes
 need only an ordinary unit restart. Policy or protocol mismatch returns
 `runtime::POLICY_CHANGED` (`runtime::is_policy_changed`) to clients.

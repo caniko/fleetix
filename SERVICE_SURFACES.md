@@ -4,10 +4,10 @@ Fleetix's opt-in backend runs two complete, persistent NixOS guests per machine.
 Databases, workers, mail, DNS, VPN and ingress belong inside the guests, not in
 an implicitly shared dependency layer. The host retains machine boot and control.
 
-Dev and prod boot one **already-realized guest system output** from the same
-store path, with separate roots, machine identities, credentials and bindings.
-Promotion selects the prod build without swapping containers, copying dev data
-or rebuilding a source ref. Expect guest restarts, not zero downtime or host HA.
+Promotion makes prod boot the exact realized guest system output tested in dev.
+Each surface keeps its own roots, identity, credentials and bindings. Promotion
+does not swap containers, copy dev data or rebuild a source ref. Expect guest
+restarts, not zero downtime or host HA.
 
 ## Configure the guest once
 
