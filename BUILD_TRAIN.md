@@ -202,9 +202,10 @@ and do not change the version-2 `policy_identity` digest.
 The crash-only coordinator journals scheduling state for one policy, not
 recovery evidence. Nix already deduplicates store outputs. Startup resets a
 journal with the wrong version (currently version 3; v2 is discarded), policy
-or aging value, an unparsable journal, or an interrupted handover marker. The
-coordinator logs the old version, policy, request count, and fence on one stderr
-line; removes `train.json`, `train.wal`, `train.wal.commit`, `rollover.json`,
+or aging value, an unparsable journal or WAL, or an interrupted handover marker.
+For a parsed snapshot rejected at startup, the coordinator logs its version,
+policy, request count, and fence to stderr. Other discards log the reason. It
+removes `train.json`, `train.wal`, `train.wal.commit`, `rollover.json`,
 `archive/`, and legacy `rollovers/`; starts empty; and prunes all coordinator-owned
 GC roots absent from the fresh journal. Caller-owned `attempts/` roots and
 `preparation/` stay intact. Policy changes need only an ordinary unit restart,

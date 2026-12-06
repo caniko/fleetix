@@ -55,8 +55,9 @@ work. The crash-only coordinator journals scheduling state for one policy; Nix
 already deduplicates store outputs.
 
 On startup, a different journal version (including v2), policy or aging value,
-an unparsable journal, or an interrupted handover marker triggers a reset. The
-coordinator logs the old version, policy, request count and fence on one line,
+an unparsable journal or WAL, or an interrupted handover marker triggers a
+reset. For a parsed snapshot rejected at startup, the coordinator logs its
+version, policy, request count and fence. Other discards log the reason. It
 then removes `train.json`, `train.wal`, `train.wal.commit`, `rollover.json`,
 `archive/` and legacy `rollovers/`. It starts empty and prunes all
 coordinator-owned request/output GC roots absent from the fresh journal, leaving
