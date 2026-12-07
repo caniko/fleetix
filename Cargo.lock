@@ -833,7 +833,6 @@ dependencies = [
  "clap",
  "fleetix-sidecar",
  "fs2",
- "futures-util",
  "indexmap",
  "libc",
  "miette",

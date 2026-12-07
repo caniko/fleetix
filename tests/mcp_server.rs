@@ -486,3 +486,214 @@ async fn cancellation_reaches_the_handler_and_the_connection_survives() {
         "alive"
     );
 }
+
+struct FilteringHandler {
+    inner: Server,
+    hidden: &'static str,
+}
+
+impl rmcp::ServerHandler for FilteringHandler {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        self.inner.get_info()
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<rmcp::model::PaginatedRequestParams>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        let mut list = self.inner.list_tools(request, context).await?;
+        list.tools.retain(|tool| tool.name.as_ref() != self.hidden);
+        Ok(list)
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        (name != self.hidden)
+            .then(|| self.inner.get_tool(name))
+            .flatten()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        if request.name.as_ref() == self.hidden {
+            return Ok(CallToolResult::error(vec![ContentBlock::text("hidden")]).into());
+        }
+        self.inner.call_tool(request, context).await
+    }
+}
+
+#[tokio::test]
+async fn serve_handler_io_serves_wrappers_and_enforces_exact_framing_bounds() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let make_handler = |calls: Arc<AtomicUsize>| {
+        let mut server = Server::new("wrapped", "0.0.0").with_authorizer(|_: &Invocation<'_>| true);
+        server
+            .register(Effect::Read, echo_route("keep", "kept", calls))
+            .unwrap();
+        server
+            .register(
+                Effect::Read,
+                echo_route("drop", "dropped", Arc::new(AtomicUsize::new(0))),
+            )
+            .unwrap();
+        FilteringHandler {
+            inner: server,
+            hidden: "drop",
+        }
+    };
+
+    let build_call_frame = |id: u64, total_wire_len: usize, eol: &str| {
+        let prefix = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"keep","arguments":{{"text":""#
+        );
+        let suffix = format!(r#""}}}}}}{eol}"#);
+        let pad_len = total_wire_len
+            .checked_sub(prefix.len() + suffix.len())
+            .expect("frame overhead fits in wire limit");
+        let frame = format!("{prefix}{}{suffix}", "x".repeat(pad_len));
+        assert_eq!(frame.len(), total_wire_len);
+        frame
+    };
+
+    // 1. Wrapper filtering, exact 1 MiB LF/CRLF frames, and unterminated EOF tail non-dispatch.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler = make_handler(calls.clone());
+        let (server_io, client_io) = tokio::io::duplex(2 * 1024 * 1024);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let task = tokio::spawn(async move {
+            fleetix::mcp_server::serve_handler_io(handler, server_read, server_write).await
+        });
+
+        let (client_read, mut client_write) = tokio::io::split(client_io);
+        let mut lines = BufReader::new(client_read).lines();
+
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "wrapper-test", "version": "1"}
+            }
+        });
+        client_write
+            .write_all(format!("{init}\n").as_bytes())
+            .await
+            .unwrap();
+        let init_reply: serde_json::Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(init_reply["result"]["serverInfo"]["name"], "wrapped");
+
+        let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        client_write
+            .write_all(format!("{ready}\n").as_bytes())
+            .await
+            .unwrap();
+
+        let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}});
+        client_write
+            .write_all(format!("{list}\n").as_bytes())
+            .await
+            .unwrap();
+        let list_reply: serde_json::Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let names: Vec<_> = list_reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["keep"]);
+
+        for (id, eol) in [(3, "\n"), (4, "\r\n")] {
+            let exact = build_call_frame(id, fleetix::mcp_server::MAX_STDIO_LINE_LENGTH, eol);
+            client_write.write_all(exact.as_bytes()).await.unwrap();
+            let reply: serde_json::Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["result"]["isError"], false);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // An unterminated valid `tools/call` followed by EOF must be discarded, not dispatched.
+        let trailing = json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "keep", "arguments": {"text": "no-newline"}}
+        });
+        client_write
+            .write_all(trailing.to_string().as_bytes())
+            .await
+            .unwrap();
+        client_write.shutdown().await.unwrap();
+
+        let eof = lines.next_line().await.unwrap();
+        assert!(
+            eof.is_none(),
+            "unexpected reply to unterminated tail: {eof:?}"
+        );
+        let outcome = task.await.unwrap();
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "unterminated trailing request must not dispatch at EOF"
+        );
+    })
+    .await
+    .expect("exact-limit and unterminated-EOF exchange timed out");
+
+    // 2. One byte over 1 MiB (for both LF and CRLF) closes the connection while client input stays open.
+    for eol in ["\n", "\r\n"] {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let handler = make_handler(calls.clone());
+            let (server_io, client_io) = tokio::io::duplex(2 * 1024 * 1024);
+            let (server_read, server_write) = tokio::io::split(server_io);
+            let task = tokio::spawn(async move {
+                fleetix::mcp_server::serve_handler_io(handler, server_read, server_write).await
+            });
+
+            let (client_read, mut client_write) = tokio::io::split(client_io);
+            let mut lines = BufReader::new(client_read).lines();
+
+            let init = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "wrapper-test", "version": "1"}
+                }
+            });
+            client_write
+                .write_all(format!("{init}\n").as_bytes())
+                .await
+                .unwrap();
+            let _ = lines.next_line().await.unwrap().unwrap();
+            let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+            client_write
+                .write_all(format!("{ready}\n").as_bytes())
+                .await
+                .unwrap();
+
+            let oversized = build_call_frame(99, fleetix::mcp_server::MAX_STDIO_LINE_LENGTH + 1, eol);
+            let _ = client_write.write_all(oversized.as_bytes()).await;
+
+            // Keep `client_write` open while asserting server-initiated EOF.
+            let eof = lines.next_line().await.unwrap();
+            assert!(
+                eof.is_none(),
+                "expected EOF after oversized ({eol:?}) line with client input still open, got {eof:?}"
+            );
+            drop(client_write);
+            let outcome = task.await.unwrap();
+            assert!(outcome.is_ok(), "{outcome:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        })
+        .await
+        .expect("oversized-line exchange timed out");
+    }
+}

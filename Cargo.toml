@@ -109,7 +109,6 @@ signal-hook = { version = "0.4", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 ureq = { version = "3", features = ["json"], optional = true }
 rmcp = { version = "3.9.0", default-features = false, features = ["server", "transport-io"], optional = true }
-futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 tokio-util = { version = "0.7", features = ["codec", "io"], optional = true }
 
 [features]
@@ -119,7 +118,7 @@ pkl = ["dep:pklx", "dep:tokio", "dep:fleetix-sidecar"]
 health = ["pkl", "dep:reqwest"]
 forge = ["dep:ureq"]
 mcp = ["dep:toml_edit", "dep:fs2"]
-mcp-server = ["dep:rmcp", "dep:tokio", "dep:tokio-util", "dep:futures-util", "tokio/io-util", "tokio/io-std", "tokio/sync"]
+mcp-server = ["dep:rmcp", "dep:tokio", "dep:tokio-util", "tokio/io-util", "tokio/io-std", "tokio/sync"]
 build-train-runtime = ["dep:fs2", "dep:libc"]
 build-train-native = ["build-train-runtime", "dep:nix-manager-core"]
 build-train-cli = ["build-train-native", "dep:clap", "dep:signal-hook"]

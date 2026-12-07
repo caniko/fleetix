@@ -96,10 +96,15 @@ struct SupplyLandSelection {
 }
 
 pub(super) fn server(
-    topology: Topology,
+    topology: Option<Topology>,
     supply_config: Option<SupplyConfig>,
 ) -> Result<Server, ErrorData> {
-    let topology = Arc::new(topology);
+    if topology.is_none() && supply_config.is_none() {
+        return Err(ErrorData::invalid_params(
+            "mcp-serve requires a topology snapshot or supply configuration",
+            None,
+        ));
+    }
     // Landing is opt-in at startup: the configured command is the only Write
     // authority this server ever grants, and Destructive stays denied.
     let landing = supply_config
@@ -114,99 +119,105 @@ pub(super) fn server(
             }
         });
 
-    let snapshot = Arc::clone(&topology);
-    server.register(
-        Effect::Read,
-        ToolRoute::new(
-            tool::<HostSelection>(
-                "fleetix_show",
-                "Inspect the selected topology or a single host",
-            )?,
-            move |Parameters(args): Parameters<HostSelection>| {
-                ready(show(
-                    &snapshot,
-                    args.host.as_deref(),
-                    args.fields.as_deref(),
-                ))
-            },
-        ),
-    )?;
+    if let Some(topology) = topology {
+        let topology = Arc::new(topology);
+        let snapshot = Arc::clone(&topology);
+        server.register(
+            Effect::Read,
+            ToolRoute::new(
+                tool::<HostSelection>(
+                    "fleetix_show",
+                    "Inspect the selected topology or a single host",
+                )?,
+                move |Parameters(args): Parameters<HostSelection>| {
+                    ready(show(
+                        &snapshot,
+                        args.host.as_deref(),
+                        args.fields.as_deref(),
+                    ))
+                },
+            ),
+        )?;
 
-    server.register(
-        Effect::Read,
-        ToolRoute::new(
-            tool::<Empty>(
-                "fleetix_host_metrics",
-                "Live memory, swap, PSI, load and VRAM of the host running this server",
-            )?,
-            |Parameters(_): Parameters<Empty>| {
-                ready(encoded(&host::metrics(
-                    Path::new("/proc"),
-                    Path::new("/sys"),
-                )))
-            },
-        ),
-    )?;
+        server.register(
+            Effect::Read,
+            ToolRoute::new(
+                tool::<Empty>(
+                    "fleetix_host_metrics",
+                    "Live memory, swap, PSI, load and VRAM of the host running this server",
+                )?,
+                |Parameters(_): Parameters<Empty>| {
+                    ready(encoded(&host::metrics(
+                        Path::new("/proc"),
+                        Path::new("/sys"),
+                    )))
+                },
+            ),
+        )?;
 
-    server.register(
-        Effect::Read,
-        ToolRoute::new(
-            tool::<CgroupSelection>(
-                "fleetix_host_cgroups",
-                "Live cgroup v2 memory (current/anon/file/peak/max/swap, OOM events), largest first",
-            )?,
-            |Parameters(args): Parameters<CgroupSelection>| {
-                ready(encoded(&host::cgroups(
-                    Path::new("/sys/fs/cgroup"),
-                    args.depth.unwrap_or(4).min(8),
-                    args.min_bytes.unwrap_or(256 << 20),
-                    args.limit.unwrap_or(40),
-                )))
-            },
-        ),
-    )?;
+        server.register(
+            Effect::Read,
+            ToolRoute::new(
+                tool::<CgroupSelection>(
+                    "fleetix_host_cgroups",
+                    "Live cgroup v2 memory (current/anon/file/peak/max/swap, OOM events), largest first",
+                )?,
+                |Parameters(args): Parameters<CgroupSelection>| {
+                    ready(encoded(&host::cgroups(
+                        Path::new("/sys/fs/cgroup"),
+                        args.depth.unwrap_or(4).min(8),
+                        args.min_bytes.unwrap_or(256 << 20),
+                        args.limit.unwrap_or(40),
+                    )))
+                },
+            ),
+        )?;
 
-    server.register(
-        Effect::Read,
-        ToolRoute::new(
-            tool::<EventSelection>(
-                "fleetix_host_events",
-                "Kernel OOM kills on this host with cgroup, victim and killed-process counts",
-            )?,
-            |Parameters(args): Parameters<EventSelection>| async move {
-                let since = args.since.unwrap_or_else(|| "48 hours ago".to_owned());
-                match tokio::task::spawn_blocking(move || host::oom_events(&since)).await {
-                    Ok(Ok(events)) => encoded(&events),
-                    Ok(Err(message)) => Ok(CallToolResult::structured_error(
-                        serde_json::json!({"code": "journal_unavailable", "message": message}),
-                    )),
-                    Err(_) => Err(ErrorData::internal_error("journal reader failed", None)),
-                }
-            },
-        ),
-    )?;
+        server.register(
+            Effect::Read,
+            ToolRoute::new(
+                tool::<EventSelection>(
+                    "fleetix_host_events",
+                    "Kernel OOM kills on this host with cgroup, victim and killed-process counts",
+                )?,
+                |Parameters(args): Parameters<EventSelection>| async move {
+                    let since = args.since.unwrap_or_else(|| "48 hours ago".to_owned());
+                    match tokio::task::spawn_blocking(move || host::oom_events(&since)).await {
+                        Ok(Ok(events)) => encoded(&events),
+                        Ok(Err(message)) => Ok(CallToolResult::structured_error(
+                            serde_json::json!({"code": "journal_unavailable", "message": message}),
+                        )),
+                        Err(_) => Err(ErrorData::internal_error("journal reader failed", None)),
+                    }
+                },
+            ),
+        )?;
 
-    let snapshot = Arc::clone(&topology);
-    server.register(
-        Effect::Read,
-        ToolRoute::new(
-            tool::<LinkSelection>("fleetix_links", "Inspect links and their derived addresses")?,
-            move |Parameters(args): Parameters<LinkSelection>| {
-                ready(links(&snapshot, args.name.as_deref()))
-            },
-        ),
-    )?;
+        let snapshot = Arc::clone(&topology);
+        server.register(
+            Effect::Read,
+            ToolRoute::new(
+                tool::<LinkSelection>(
+                    "fleetix_links",
+                    "Inspect links and their derived addresses",
+                )?,
+                move |Parameters(args): Parameters<LinkSelection>| {
+                    ready(links(&snapshot, args.name.as_deref()))
+                },
+            ),
+        )?;
 
-    server.register(
-        Effect::Read,
-        ToolRoute::new(
-            tool::<Empty>(
-                "fleetix_validate",
-                "Validate cross-references in the selected topology",
-            )?,
-            move |Parameters(_): Parameters<Empty>| ready(validation(&topology)),
-        ),
-    )?;
+        server.register(
+            Effect::Read,
+            ToolRoute::new(
+                tool::<Empty>(
+                    "fleetix_validate",
+                    "Validate cross-references in the selected topology",
+                )?,
+                move |Parameters(_): Parameters<Empty>| ready(validation(&topology)),
+            ),
+        )?;
+    }
 
     if let Some(config) = supply_config {
         let config = Arc::new(config);
@@ -652,7 +663,7 @@ mod tests {
             };
             let (server_io, client_io) = tokio::io::duplex(64 * 1024);
             let serving = tokio::spawn(async move {
-                server(topology, None)
+                server(Some(topology), None)
                     .unwrap()
                     .serve(server_io)
                     .await
@@ -717,11 +728,13 @@ mod tests {
             schema_version: 2,
             ..Default::default()
         };
-        let plain = server(topology(), None).unwrap();
+        assert!(server(None, None).is_err());
+
+        let plain = server(Some(topology()), None).unwrap();
         assert!(plain.get_tool("fleetix_supply_refresh").is_none());
 
         let configured = server(
-            topology(),
+            Some(topology()),
             Some(SupplyConfig {
                 root: PathBuf::from("/workspace"),
                 inventory: PathBuf::from("/workspace/inventory.json"),
@@ -735,8 +748,24 @@ mod tests {
         assert!(configured.get_tool("fleetix_show").is_some());
         assert!(configured.get_tool("fleetix_supply_land").is_none());
 
+        let supply_only = server(
+            None,
+            Some(SupplyConfig {
+                root: PathBuf::from("/workspace"),
+                inventory: PathBuf::from("/workspace/inventory.json"),
+                facts: Vec::new(),
+                land: None,
+            }),
+        )
+        .unwrap();
+        assert!(supply_only.get_tool("fleetix_supply_consumers").is_some());
+        assert!(supply_only.get_tool("fleetix_supply_refresh").is_some());
+        assert!(supply_only.get_tool("fleetix_show").is_none());
+        assert!(supply_only.get_tool("fleetix_host_metrics").is_none());
+        assert!(supply_only.get_tool("fleetix_supply_land").is_none());
+
         let landing = server(
-            topology(),
+            Some(topology()),
             Some(SupplyConfig {
                 root: PathBuf::from("/workspace"),
                 inventory: PathBuf::from("/workspace/inventory.json"),
