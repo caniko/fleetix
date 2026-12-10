@@ -210,7 +210,10 @@ impl Decoder for BoundedLineCodec {
 ///
 /// Protocol messages are the only output written to `writer`. An oversized
 /// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection rather
-/// than leaving its caller waiting for a silently discarded request.
+/// than leaving its caller waiting for a silently discarded request. Because
+/// `rmcp` treats inbound reader failures as transport closure, returning
+/// `Ok(())` does not distinguish clean EOF from line-limit overflow or other
+/// read errors.
 pub async fn serve_handler_io<H, R, W>(
     handler: H,
     reader: R,
