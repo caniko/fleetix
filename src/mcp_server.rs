@@ -142,9 +142,11 @@ impl Server {
 
     /// Serve this server over stdin/stdout until EOF.
     ///
-    /// Protocol messages are the only output written to stdout. An oversized
-    /// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection rather
-    /// than leaving its caller waiting for a silently discarded request.
+    /// Delegates to [`serve_handler_stdio`] (and [`serve_handler_io`]):
+    /// protocol messages are the only output written to stdout, an oversized
+    /// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection,
+    /// and returning `Ok(())` does not distinguish clean EOF from line-limit
+    /// overflow or other inbound read errors.
     pub async fn serve_stdio(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         serve_handler_stdio(self).await
     }
@@ -210,7 +212,10 @@ impl Decoder for BoundedLineCodec {
 ///
 /// Protocol messages are the only output written to `writer`. An oversized
 /// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection rather
-/// than leaving its caller waiting for a silently discarded request.
+/// than leaving its caller waiting for a silently discarded request. Because
+/// `rmcp` treats inbound reader failures as transport closure, returning
+/// `Ok(())` does not distinguish clean EOF from line-limit overflow or other
+/// read errors.
 pub async fn serve_handler_io<H, R, W>(
     handler: H,
     reader: R,
@@ -238,9 +243,11 @@ where
 
 /// Serve any [`rmcp::ServerHandler`] over stdin/stdout until EOF.
 ///
-/// Protocol messages are the only output written to stdout. An oversized
-/// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection rather
-/// than leaving its caller waiting for a silently discarded request.
+/// Delegates to [`serve_handler_io`]: protocol messages are the only output
+/// written to stdout, an oversized inbound line (over
+/// [`MAX_STDIO_LINE_LENGTH`]) closes the connection, and returning `Ok(())`
+/// does not distinguish clean EOF from line-limit overflow or other inbound
+/// read errors.
 pub async fn serve_handler_stdio<H>(
     handler: H,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>

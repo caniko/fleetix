@@ -83,7 +83,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Serve an explicitly selected topology snapshot over MCP stdio.
+    /// Serve topology, host, and/or supply tools over MCP stdio.
     #[cfg(feature = "mcp-server")]
     McpServe {
         /// Topology Pkl file to serve (required unless --supply-only is set).

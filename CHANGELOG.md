@@ -7,10 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `fleetix mcp-serve --supply-only` serves only the supply tools (requires
+  `--supply-root` and `--supply-inventory`, conflicts with `[PATH]`), skipping
+  topology Pkl evaluation and omitting the base topology and host tools from
+  discovery and dispatch.
+- `fleetix::mcp_server::serve_handler_stdio` and
+  `fleetix::mcp_server::serve_handler_io` expose the bounded newline-delimited
+  JSON-RPC transport for downstream `rmcp::ServerHandler` servers.
+
+### Changed
+
+- **Breaking (Rust API, `cli` + `mcp-server` features):**
+  `fleetix::cli::Command::McpServe.path` changed from `PathBuf` to
+  `Option<PathBuf>` and `Command::McpServe` gained `supply_only: bool`.
+  Existing shell invocations remain compatible; Rust callers constructing,
+  exhaustively matching, or reading `path` from `Command::McpServe` must update.
+- Bounded MCP stdio framing now operates on raw bytes while keeping the
+  inclusive 1 MiB (`MAX_STDIO_LINE_LENGTH`) wire cap across LF and CRLF frames:
+  invalid UTF-8 lines are now handled by `rmcp` like other unparsable input
+  (leaving the connection open instead of closing it), and unterminated EOF
+  tails are discarded instead of dispatched.
+
 ### Security
 
 - Update the native build train's `nix-manager-core` dependency to resolve
   RUSTSEC-2026-0620.
+- Update `serde_json` in `Cargo.lock` to `1.0.157` to resolve RUSTSEC-2026-0649
+  and RUSTSEC-2026-0650.
+- Update `p521` in `Cargo.lock` to `0.14.1` to resolve RUSTSEC-2026-0662.
 
 ## [0.17.0] - 2026-11-25
 
