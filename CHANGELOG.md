@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RUSTSEC-2026-0620.
 - Update `serde_json` in `Cargo.lock` to `1.0.157` to resolve RUSTSEC-2026-0649
   and RUSTSEC-2026-0650.
+- Update `p521` in `Cargo.lock` to `0.14.1` to resolve RUSTSEC-2026-0662.
 
 ## [0.17.0] - 2026-11-25
 
