@@ -86,7 +86,17 @@ pub enum Command {
     /// Serve an explicitly selected topology snapshot over MCP stdio.
     #[cfg(feature = "mcp-server")]
     McpServe {
-        path: PathBuf,
+        /// Topology Pkl file to serve (required unless --supply-only is set).
+        #[arg(required_unless_present = "supply_only")]
+        path: Option<PathBuf>,
+        /// Serve only the supply tools, omitting topology and host tools
+        /// (requires --supply-root and --supply-inventory).
+        #[arg(
+            long,
+            requires_all = ["supply_root", "supply_inventory"],
+            conflicts_with = "path"
+        )]
+        supply_only: bool,
         /// Workspace root observed by the supply tools (with --supply-inventory).
         #[arg(long)]
         supply_root: Option<PathBuf>,
@@ -443,6 +453,7 @@ pub async fn run(cli: Cli) -> Result<(), CliError> {
         #[cfg(feature = "mcp-server")]
         Command::McpServe {
             path,
+            supply_only,
             supply_root,
             supply_inventory,
             supply_facts,
@@ -461,7 +472,7 @@ pub async fn run(cli: Cli) -> Result<(), CliError> {
                     facts: supply_facts,
                     land,
                 }),
-                // clap's `requires_all` keeps `land` unset here.
+                // clap's `requires_all` keeps `land` and `supply_only` unset here.
                 (None, None) => None,
                 _ => {
                     return Err(CliError::new(
@@ -470,8 +481,20 @@ pub async fn run(cli: Cli) -> Result<(), CliError> {
                     ));
                 }
             };
-            let topology =
-                topology::evaluate_topology_with_options(&path, build_options(&evaluator)?).await?;
+            let topology = if supply_only {
+                None
+            } else {
+                let path = path.as_deref().ok_or_else(|| {
+                    CliError::new(
+                        EXIT_VALIDATION,
+                        "a topology path is required unless --supply-only is set",
+                    )
+                })?;
+                Some(
+                    topology::evaluate_topology_with_options(path, build_options(&evaluator)?)
+                        .await?,
+                )
+            };
             mcp_serve::server(topology, supply)
                 .map_err(|error| CliError::new(EXIT_VALIDATION, error.to_string()))?
                 .serve_stdio()

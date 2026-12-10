@@ -338,3 +338,169 @@ fn standalone_stdio_keeps_protocol_output_clean_and_closes_on_eof() {
         assert!(status.success(), "{status}");
     }
 }
+
+#[test]
+fn supply_only_serves_only_supply_tools_and_rejects_invalid_flag_combinations() {
+    let state = tempfile::tempdir().unwrap();
+    let (root, inventory) = supply_workspace(state.path());
+
+    // `--supply-only` requires both `--supply-root` and `--supply-inventory`.
+    for (args, expected) in [
+        (vec!["mcp-serve", "--supply-only"], "--supply-root"),
+        (
+            vec!["mcp-serve", "--supply-only", "--supply-root", &root],
+            "--supply-inventory",
+        ),
+        (
+            vec![
+                "mcp-serve",
+                "--supply-only",
+                "--supply-inventory",
+                &inventory,
+            ],
+            "--supply-root",
+        ),
+        (
+            vec![
+                "mcp-serve",
+                "examples/Topology.pkl",
+                "--supply-only",
+                "--supply-root",
+                &root,
+                "--supply-inventory",
+                &inventory,
+            ],
+            "cannot be used with",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fleetix"))
+            .args(&args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "expected {expected:?} in stderr for {args:?}, got: {stderr}"
+        );
+    }
+
+    for with_land in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fleetix"));
+        command
+            .args(["mcp-serve", "--supply-only", "--supply-root"])
+            .arg(&root)
+            .arg("--supply-inventory")
+            .arg(&inventory);
+        if with_land {
+            command.args(["--supply-land", "/bin/true"]);
+        }
+        // Run from `state.path()` with no topology path argument so startup succeeds
+        // without evaluating any Topology.pkl file.
+        let mut child = command
+            .env("XDG_STATE_HOME", state.path().join("state"))
+            .current_dir(state.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut request = |message: Value, expect_reply: bool| {
+                writeln!(input, "{message}").unwrap();
+                input.flush().unwrap();
+                if !expect_reply {
+                    return Value::Null;
+                }
+                let line = receive
+                    .recv_timeout(Duration::from_secs(30))
+                    .unwrap()
+                    .unwrap();
+                let response: Value =
+                    serde_json::from_str(&line).expect("stdout must contain only MCP");
+                assert_eq!(response["id"], message["id"]);
+                response
+            };
+
+            let init = request(
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                        "clientInfo": {"name": "fleetix-supply-only-test", "version": "1"}}
+                }),
+                true,
+            );
+            assert!(init.get("error").is_none(), "{init}");
+            request(
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                false,
+            );
+            let listed = request(
+                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                true,
+            );
+            let names: Vec<_> = listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            let expected: &[&str] = if with_land {
+                &[
+                    "fleetix_supply_consumers",
+                    "fleetix_supply_land",
+                    "fleetix_supply_refresh",
+                ]
+            } else {
+                &["fleetix_supply_consumers", "fleetix_supply_refresh"]
+            };
+            assert_eq!(names, expected);
+
+            let refreshed = request(
+                json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {"name": "fleetix_supply_refresh", "arguments": {}}}),
+                true,
+            );
+            assert_eq!(refreshed["result"]["isError"], false, "{refreshed}");
+
+            let base_tool = request(
+                json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": {"name": "fleetix_show", "arguments": {}}}),
+                true,
+            );
+            assert!(base_tool.get("error").is_some(), "{base_tool}");
+        }));
+
+        drop(input);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("MCP supply-only server did not close after stdin EOF");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        reader.join().unwrap();
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+        assert_eq!(receive.try_iter().count(), 0, "unexpected trailing stdout");
+        assert!(status.success(), "{status}");
+    }
+}

@@ -42,9 +42,13 @@ parameter types and use
 
 - Register before serving. The catalog is static and deterministic; it doesn't
   advertise live registration or list-change notifications.
-- `serve_stdio` caps input lines and reserves stdout for protocol messages.
-  Oversized frames close the connection rather than leave callers waiting.
-  Handlers must return values rather than print them; send secret-free diagnostics to stderr.
+- `serve_stdio`, `serve_handler_stdio`, and `serve_handler_io` cap input lines
+  and reserve stdout for protocol messages. Downstream wrappers implementing
+  `rmcp::ServerHandler` (such as profile-filtered servers) can use
+  `serve_handler_stdio` to keep the same close-on-overflow framing without
+  reimplementing the transport. Oversized frames close the connection rather
+  than leave callers waiting. Handlers must return values rather than print
+  them; send secret-free diagnostics to stderr.
 - Handlers receive SDK request context (including cancellation and progress
   metadata) and own cancellation safety. Cancellation doesn't prove rollback.
   Reuse durable operation identities, checkpoints and locks.
@@ -67,15 +71,17 @@ cargo run --features mcp-server -- mcp-serve examples/Topology.pkl
 cargo run --features mcp-server -- mcp-serve examples/Topology.pkl \
   --supply-root /workspace --supply-inventory /workspace/inventory.json \
   --supply-facts harbor-facts.json
-cargo run --features mcp-server -- mcp-serve examples/Topology.pkl \
+cargo run --features mcp-server -- mcp-serve --supply-only \
   --supply-root /workspace --supply-inventory /workspace/inventory.json \
   --supply-land /usr/local/bin/land-pins --supply-land-arg --quiet
 ```
 
-Supply the topology path at startup. The server evaluates Pkl once; tool
-arguments cannot change the path or reevaluate it. Restart to load a new snapshot.
-Connected clients can read the topology, including private network metadata.
-Never supply credential-bearing material.
+Supply the topology path at startup (or omit it with `--supply-only`). In
+topology-path mode, the server evaluates Pkl once; tool arguments cannot change
+the path or reevaluate it, and connected clients can read the topology,
+including private network metadata (never supply credential-bearing material).
+Restart to load a new snapshot. With `--supply-only`, Pkl evaluation is skipped
+and only the supply tools are registered.
 
 The server registers six typed read tools by default:
 
@@ -89,8 +95,9 @@ The server registers six typed read tools by default:
 | `fleetix_host_events` | Optional `since` (journalctl syntax) | Kernel OOM kills with cgroup, victim and killed-process counts |
 
 Supply `--supply-root` and `--supply-inventory` together to register two more read tools;
-omit both to leave them absent. Repeat `--supply-facts` to merge producer documents.
-All three paths are startup-only, not tool arguments.
+omit both to leave them absent. Pass `--supply-only` (without a topology path) to serve
+only the supply tools without registering the six topology/host tools or evaluating Pkl.
+Repeat `--supply-facts` to merge producer documents. All paths are startup-only, not tool arguments.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |

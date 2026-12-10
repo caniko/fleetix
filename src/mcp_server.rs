@@ -30,15 +30,15 @@
 //!
 //! # Stdio
 //!
-//! [`Server::serve_stdio`] speaks newline-delimited JSON-RPC on stdin/stdout,
-//! caps a single inbound line at [`MAX_STDIO_LINE_LENGTH`], and treats EOF as a
-//! clean shutdown. The library never writes to stdout outside that transport.
+//! [`Server::serve_stdio`] and [`serve_handler_stdio`] speak newline-delimited
+//! JSON-RPC on stdin/stdout, cap a single inbound line at
+//! [`MAX_STDIO_LINE_LENGTH`], and treat EOF as a clean shutdown. The library
+//! never writes to stdout outside that transport.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::model::{
@@ -48,7 +48,8 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{ErrorData, ServerHandler};
-use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::bytes::{Bytes, BytesMut};
+use tokio_util::codec::{Decoder, FramedRead};
 use tokio_util::io::StreamReader;
 
 pub use rmcp;
@@ -145,27 +146,108 @@ impl Server {
     /// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection rather
     /// than leaving its caller waiting for a silently discarded request.
     pub async fn serve_stdio(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        // The SDK drops oversized lines but keeps the connection open. A bounded
-        // codec turns that framing failure into an I/O error; the SDK still owns
-        // all JSON-RPC parsing and responses for otherwise well-framed messages.
-        let lines = FramedRead::new(
-            tokio::io::stdin(),
-            LinesCodec::new_with_max_length(MAX_STDIO_LINE_LENGTH - 1),
-        )
-        .map(|line| {
-            line.map(|line| std::io::Cursor::new(format!("{line}\n").into_bytes()))
-                .map_err(std::io::Error::other)
-        });
-        let transport = AsyncRwTransport::new_server(StreamReader::new(lines), tokio::io::stdout())
-            .with_max_line_length(MAX_STDIO_LINE_LENGTH);
-        let running = match rmcp::serve_server(self, transport).await {
-            Ok(running) => running,
-            Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
-            Err(error) => return Err(Box::new(error)),
-        };
-        running.waiting().await?;
-        Ok(())
+        serve_handler_stdio(self).await
     }
+}
+
+/// Raw byte-level LF framer bounded by `max_len` wire bytes (including `\n`).
+///
+/// Forwards complete `\n`-terminated frames unchanged so `rmcp` still owns
+/// UTF-8/JSON parse errors, closes with `InvalidData` as soon as a frame
+/// cannot fit within `max_len`, and discards any unterminated tail at EOF
+/// instead of synthesizing a delimiter.
+struct BoundedLineCodec {
+    max_len: usize,
+    next_index: usize,
+}
+
+impl BoundedLineCodec {
+    const fn new(max_len: usize) -> Self {
+        Self {
+            max_len,
+            next_index: 0,
+        }
+    }
+}
+
+impl Decoder for BoundedLineCodec {
+    type Item = Bytes;
+    type Error = std::io::Error;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        let search_end = src.len().min(self.max_len);
+        if let Some(offset) = src[self.next_index..search_end]
+            .iter()
+            .position(|&byte| byte == b'\n')
+        {
+            let newline_pos = self.next_index + offset;
+            self.next_index = 0;
+            return Ok(Some(src.split_to(newline_pos + 1).freeze()));
+        }
+        self.next_index = search_end;
+        if src.len() >= self.max_len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "inbound MCP line exceeds maximum length",
+            ));
+        }
+        Ok(None)
+    }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        if let Some(frame) = self.decode(src)? {
+            return Ok(Some(frame));
+        }
+        src.clear();
+        self.next_index = 0;
+        Ok(None)
+    }
+}
+
+/// Serve any [`rmcp::ServerHandler`] over an arbitrary async reader/writer
+/// using the same bounded newline-delimited JSON-RPC framing as
+/// [`serve_handler_stdio`].
+///
+/// Protocol messages are the only output written to `writer`. An oversized
+/// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection rather
+/// than leaving its caller waiting for a silently discarded request.
+pub async fn serve_handler_io<H, R, W>(
+    handler: H,
+    reader: R,
+    writer: W,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    H: ServerHandler,
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    // The SDK drops oversized lines but keeps the connection open. A bounded
+    // byte-level LF framer turns that framing failure into an I/O error while
+    // forwarding complete lines unchanged and discarding unterminated EOF tails.
+    let lines = FramedRead::new(reader, BoundedLineCodec::new(MAX_STDIO_LINE_LENGTH));
+    let transport = AsyncRwTransport::new_server(StreamReader::new(lines), writer)
+        .with_max_line_length(MAX_STDIO_LINE_LENGTH);
+    let running = match rmcp::serve_server(handler, transport).await {
+        Ok(running) => running,
+        Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
+        Err(error) => return Err(Box::new(error)),
+    };
+    running.waiting().await?;
+    Ok(())
+}
+
+/// Serve any [`rmcp::ServerHandler`] over stdin/stdout until EOF.
+///
+/// Protocol messages are the only output written to stdout. An oversized
+/// inbound line (over [`MAX_STDIO_LINE_LENGTH`]) closes the connection rather
+/// than leaving its caller waiting for a silently discarded request.
+pub async fn serve_handler_stdio<H>(
+    handler: H,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    H: ServerHandler,
+{
+    serve_handler_io(handler, tokio::io::stdin(), tokio::io::stdout()).await
 }
 
 fn valid_tool_name(name: &str) -> bool {
