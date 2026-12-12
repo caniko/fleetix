@@ -205,6 +205,14 @@ pub fn qualify_claim(
     if !matches!(view.state, HostAvailability::Free | HostAvailability::Busy) {
         return Err(EvaluationCandidateError::State(view.state));
     }
+    // Older trackers report the exclusive claim before checking pressure.
+    if view.state == HostAvailability::Busy {
+        if let Some((state, _)) =
+            super::pressure_block(view.role, view.memory_full_avg10, view.max_memory_full_psi)
+        {
+            return Err(EvaluationCandidateError::State(state));
+        }
+    }
     // Busy can mean our own claim or an intervening workload. A pending
     // evaluation has not started yet and cannot account for that workload.
     if view.role == HostRole::Adjacent

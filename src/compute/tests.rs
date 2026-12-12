@@ -1221,6 +1221,55 @@ fn post_claim_running_and_missing_headroom() {
 }
 
 #[test]
+fn exclusive_claim_does_not_mask_new_admission_failures() {
+    use HostAvailability::{Busy, Saturated, Unknown};
+    use evaluation::{EvaluationCandidateError as Error, qualify_claim};
+
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("nomad", "check"), "check", 0);
+    let qualify = |snapshot: &ComputeAvailabilitySnapshot| {
+        qualify_claim(
+            snapshot,
+            &claim,
+            "nomad",
+            snapshot.generated_at,
+            GIB,
+            0,
+            u64::MAX,
+        )
+    };
+    for (time, psi, limit, state) in [
+        (1, Some(2.0), Some(1.0), Saturated),
+        (2, None, Some(1.0), Unknown),
+        (3, Some(0.1), None, Unknown),
+    ] {
+        let mut next = sample("nomad", u64::from(time), time);
+        next.memory_full_avg10 = psi;
+        next.max_memory_full_psi = limit;
+        tracker.record_sample(next, at(time)).unwrap();
+        let mut snapshot = tracker.snapshot(at(time));
+        assert_eq!(snapshot.hosts["nomad"].state, state);
+        assert_eq!(qualify(&snapshot), Err(Error::State(state)));
+        snapshot.hosts.get_mut("nomad").unwrap().state = Busy;
+        assert_eq!(qualify(&snapshot), Err(Error::State(state)));
+    }
+    let mut denied = sample("nomad", 4, 4);
+    denied.amc_admissible = Some(false);
+    tracker.record_sample(denied, at(4)).unwrap();
+    assert_eq!(
+        qualify(&tracker.snapshot(at(4))),
+        Err(Error::State(Saturated))
+    );
+
+    let mut recovered = sample("nomad", 5, 5);
+    recovered.memory_full_avg10 = recovered.max_memory_full_psi;
+    recovered.usable_headroom_bytes = Some(claim.reserved_bytes);
+    tracker.record_sample(recovered, at(5)).unwrap();
+    assert_eq!(qualify(&tracker.snapshot(at(5))), Ok(claim.reserved_bytes));
+}
+
+#[test]
 fn pending_adjacent_evaluation_rejects_work_started_after_grant() {
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
     tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
