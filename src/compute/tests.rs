@@ -1089,3 +1089,258 @@ fn invalid_samples_do_not_replace_valid_telemetry() {
     assert_eq!(tracker.snapshot(at(1)).revision, 1);
     assert!(tracker.record_sample(valid, at(1)).unwrap());
 }
+
+#[test]
+fn evaluation_candidate_rejects_detached_stale_busy_and_ac_unknown() {
+    use evaluation::{EvaluationCandidateError as Error, candidate};
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    let mut snap = tracker.snapshot_with_preference(at(0), &["nomad"]);
+    assert_eq!(
+        candidate(&snap, "atlas", at(0), 32 * GIB),
+        Ok(("nomad", 32 * GIB))
+    );
+    let view = snap.hosts.get_mut("nomad").unwrap();
+    view.attached = Some(false);
+    assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Attachment));
+    snap.hosts.get_mut("nomad").unwrap().attached = Some(true);
+    snap.hosts.get_mut("nomad").unwrap().ac_power = None;
+    assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Power));
+    snap.hosts.get_mut("nomad").unwrap().ac_power = Some(true);
+    snap.hosts.get_mut("nomad").unwrap().stale = true;
+    assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Stale));
+    snap.hosts.get_mut("nomad").unwrap().stale = false;
+    assert_eq!(candidate(&snap, "atlas", at(30), 0), Err(Error::Expired));
+    for observed in [None, Some(at(1))] {
+        snap.hosts.get_mut("nomad").unwrap().observed_at = observed;
+        assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Stale));
+    }
+    snap.hosts.get_mut("nomad").unwrap().observed_at = Some(at(0));
+    snap.hosts.get_mut("nomad").unwrap().state = HostAvailability::Busy;
+    assert_eq!(
+        candidate(&snap, "atlas", at(0), 0),
+        Err(Error::State(HostAvailability::Busy))
+    );
+}
+
+#[test]
+fn evaluation_candidate_checks_headroom_and_primary_unknowns() {
+    use evaluation::{EvaluationCandidateError as Error, candidate};
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    let mut primary = sample("atlas", 0, 0);
+    primary.attached = None;
+    primary.ac_power = None;
+    tracker.record_sample(primary, at(0)).unwrap();
+    let mut snap = tracker.snapshot_with_preference(at(0), &["atlas"]);
+    assert_eq!(
+        candidate(&snap, "other", at(0), 32 * GIB),
+        Ok(("atlas", 32 * GIB))
+    );
+    assert!(matches!(
+        candidate(&snap, "other", at(0), 32 * GIB + 1),
+        Err(Error::InsufficientHeadroom { .. })
+    ));
+    assert_eq!(
+        candidate(&snap, "atlas", at(0), 0),
+        Err(Error::LocalRecommendation)
+    );
+    snap.hosts
+        .get_mut("atlas")
+        .unwrap()
+        .remaining_headroom_bytes = None;
+    assert_eq!(
+        candidate(&snap, "other", at(0), 0),
+        Err(Error::MissingHeadroom)
+    );
+    snap.recommended_host = None;
+    assert_eq!(
+        candidate(&snap, "other", at(0), 0),
+        Err(Error::NoRecommendation)
+    );
+}
+
+#[test]
+fn post_claim_credit_preserves_other_reservations_and_primary_cap() {
+    use evaluation::post_claim_headroom_bytes;
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    let mut primary = sample("atlas", 0, 0);
+    primary.usable_budget_bytes = Some(20 * GIB);
+    tracker.record_sample(primary, at(0)).unwrap();
+    let first = grant(&mut tracker, only("atlas", "first"), "first", 0);
+    let second = grant(&mut tracker, only("atlas", "second"), "second", 0);
+    let snap = tracker.snapshot(at(0));
+    let view = &snap.hosts["atlas"];
+    assert_eq!(post_claim_headroom_bytes(view, &first), Ok(15 * GIB));
+    for shared in [&first, &second] {
+        assert_eq!(
+            evaluation::qualify_claim(&snap, shared, "atlas", at(0), GIB, 0, u64::MAX),
+            Err(evaluation::EvaluationCandidateError::SharedClaim)
+        );
+    }
+    let mut foreign = second;
+    foreign.id = "not-in-snapshot".into();
+    assert_eq!(
+        post_claim_headroom_bytes(view, &foreign),
+        Err(evaluation::EvaluationCandidateError::ClaimMissing)
+    );
+    let mut saturated = view.clone();
+    saturated.remaining_headroom_bytes = Some(0);
+    saturated.usable_budget_bytes = Some(7 * GIB);
+    assert_eq!(post_claim_headroom_bytes(&saturated, &first), Ok(2 * GIB));
+    saturated.usable_budget_bytes = None;
+    saturated.usable_headroom_bytes = Some(8 * GIB);
+    assert_eq!(post_claim_headroom_bytes(&saturated, &first), Ok(3 * GIB));
+    saturated.pending_start_reserved_bytes = u64::MAX;
+    assert_eq!(post_claim_headroom_bytes(&saturated, &first), Ok(0));
+    saturated.pending_start_reserved_bytes = first.reserved_bytes;
+    saturated.usable_headroom_bytes = None;
+    assert_eq!(post_claim_headroom_bytes(&saturated, &first), Ok(0));
+}
+
+#[test]
+fn post_claim_running_and_missing_headroom() {
+    use evaluation::post_claim_headroom_bytes;
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    tracker.record_sample(sample("atlas", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("atlas", "first"), "first", 0);
+    let running = tracker
+        .heartbeat("first", running(&claim, "unit"), OWNER, at(1))
+        .unwrap();
+    let snap = tracker.snapshot(at(1));
+    let mut view = snap.hosts["atlas"].clone();
+    assert_eq!(post_claim_headroom_bytes(&view, &running), Ok(27 * GIB));
+    view.usable_headroom_bytes = None;
+    assert_eq!(post_claim_headroom_bytes(&view, &running), Ok(27 * GIB));
+    view.remaining_headroom_bytes = None;
+    assert_eq!(
+        post_claim_headroom_bytes(&view, &running),
+        Err(evaluation::EvaluationCandidateError::MissingHeadroom)
+    );
+    view.usable_headroom_bytes = Some(32 * GIB);
+    assert_eq!(post_claim_headroom_bytes(&view, &running), Ok(27 * GIB));
+}
+
+#[test]
+fn exclusive_claim_does_not_mask_new_admission_failures() {
+    use HostAvailability::{Busy, Saturated, Unknown};
+    use evaluation::{EvaluationCandidateError as Error, qualify_claim};
+
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("nomad", "check"), "check", 0);
+    let qualify = |snapshot: &ComputeAvailabilitySnapshot| {
+        qualify_claim(
+            snapshot,
+            &claim,
+            "nomad",
+            snapshot.generated_at,
+            GIB,
+            0,
+            u64::MAX,
+        )
+    };
+    for (time, psi, limit, state) in [
+        (1, Some(2.0), Some(1.0), Saturated),
+        (2, None, Some(1.0), Unknown),
+        (3, Some(0.1), None, Unknown),
+    ] {
+        let mut next = sample("nomad", u64::from(time), time);
+        next.memory_full_avg10 = psi;
+        next.max_memory_full_psi = limit;
+        tracker.record_sample(next, at(time)).unwrap();
+        let mut snapshot = tracker.snapshot(at(time));
+        assert_eq!(snapshot.hosts["nomad"].state, state);
+        assert_eq!(qualify(&snapshot), Err(Error::State(state)));
+        snapshot.hosts.get_mut("nomad").unwrap().state = Busy;
+        assert_eq!(qualify(&snapshot), Err(Error::State(state)));
+    }
+    let mut denied = sample("nomad", 4, 4);
+    denied.amc_admissible = Some(false);
+    tracker.record_sample(denied, at(4)).unwrap();
+    assert_eq!(
+        qualify(&tracker.snapshot(at(4))),
+        Err(Error::State(Saturated))
+    );
+
+    let mut recovered = sample("nomad", 5, 5);
+    recovered.memory_full_avg10 = recovered.max_memory_full_psi;
+    recovered.usable_headroom_bytes = Some(claim.reserved_bytes);
+    tracker.record_sample(recovered, at(5)).unwrap();
+    assert_eq!(qualify(&tracker.snapshot(at(5))), Ok(claim.reserved_bytes));
+}
+
+#[test]
+fn pending_adjacent_evaluation_rejects_work_started_after_grant() {
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("nomad", "first"), "first", 0);
+    let mut busy = sample("nomad", 1, 1);
+    busy.active_workloads.push(ObservedWorkload {
+        kind: "amc".into(),
+        name: "other.service".into(),
+        project: None,
+        memory_current_bytes: Some(GIB),
+    });
+    tracker.record_sample(busy, at(1)).unwrap();
+    assert_eq!(
+        evaluation::qualify_claim(
+            &tracker.snapshot(at(1)),
+            &claim,
+            "nomad",
+            at(1),
+            GIB,
+            0,
+            u64::MAX
+        ),
+        Err(evaluation::EvaluationCandidateError::ObservedWorkload)
+    );
+}
+
+#[test]
+fn qualify_claim_rejects_boot_expiry_and_small_cap() {
+    use evaluation::{EvaluationCandidateError as Error, memory_cap, qualify_claim};
+    let mut tracker = ComputeTracker::new(hosts(), "evaluation");
+    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("nomad", "first"), "first", 0);
+    let mut snap = tracker.snapshot(at(0));
+    assert_eq!(
+        qualify_claim(&snap, &claim, "nomad", at(0), 28 * GIB, 0, u64::MAX),
+        Ok(32 * GIB)
+    );
+    assert!(matches!(
+        qualify_claim(&snap, &claim, "nomad", at(0), 30 * GIB, 0, u64::MAX),
+        Err(Error::InsufficientHeadroom { .. })
+    ));
+    assert_eq!(
+        qualify_claim(&snap, &claim, "atlas", at(0), 0, 0, 1),
+        Err(Error::ClaimHost)
+    );
+    snap.hosts.get_mut("nomad").unwrap().boot_id = Some("wrong".into());
+    assert_eq!(
+        qualify_claim(&snap, &claim, "nomad", at(0), 0, 0, 1),
+        Err(Error::BootMismatch)
+    );
+    snap.hosts.get_mut("nomad").unwrap().boot_id = Some(claim.host_boot_id.clone());
+    snap.hosts.get_mut("nomad").unwrap().expires_at = None;
+    assert_eq!(
+        qualify_claim(&snap, &claim, "nomad", at(0), 0, 0, 1),
+        Err(Error::Expired)
+    );
+    snap.hosts.get_mut("nomad").unwrap().expires_at = Some(at(100));
+    assert_eq!(
+        qualify_claim(&snap, &claim, "nomad", claim.expires_at, 0, 0, 1),
+        Err(Error::ClaimInactive)
+    );
+    snap.hosts.get_mut("nomad").unwrap().active_claims.clear();
+    assert_eq!(
+        qualify_claim(&snap, &claim, "nomad", at(0), 0, 0, 1),
+        Err(Error::ClaimMissing)
+    );
+    assert_eq!(memory_cap(0, 1, 2), Ok(0));
+    assert_eq!(memory_cap(10, 0, 10), Ok(9));
+    assert_eq!(
+        memory_cap(u64::MAX, 0, u64::MAX),
+        Ok((u64::MAX / 10) * 9 + (u64::MAX % 10) * 9 / 10)
+    );
+    assert_eq!(memory_cap(10, 2, 1), Err(Error::InvalidCapBounds));
+}

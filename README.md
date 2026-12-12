@@ -146,7 +146,7 @@ or media devices. `forHost(...).passthrough` fills defaults and returns `{}` if 
 
 ## Pkl Helpers
 
-Add `fleetix = { version = "0.6", default-features = false, features = ["pkl"] }`
+Add `fleetix = { version = "0.18", default-features = false, features = ["pkl"] }`
 to Cargo dependencies and call `fleetix::pkl_to_nix::write_with_cache_sync` or
 its async counterpart. Published `pklx` evaluates Pkl; the Rust generator needs
 no Fleetix flake input. Use the flake for NixOS/Home Manager modules and Nix helpers.

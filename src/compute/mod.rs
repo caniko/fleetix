@@ -9,6 +9,9 @@ use std::fmt;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// Advisory evaluation placement and post-claim capacity checks.
+pub mod evaluation;
+
 /// Wire and persistence schema accepted by this module.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Maximum number of live tickets unless the caller overrides it.
@@ -1277,25 +1280,26 @@ impl ComputeTracker {
                 return (Unknown, Some("workload inventory incomplete"));
             }
         }
-        if self
-            .claims_on(host)
-            .any(|claim| adjacent || claim.exclusive)
-        {
-            return (Busy, Some("host has a conflicting claim"));
-        }
-        match (sample.memory_full_avg10, sample.max_memory_full_psi) {
-            (Some(psi), Some(limit)) if psi > limit => {
-                return (Saturated, Some("memory PSI exceeds limit"));
-            }
-            (Some(_), Some(_)) => {}
-            _ if adjacent => return (Unknown, Some("memory PSI or its limit is unknown")),
-            _ => {}
+        if let Some((state, reason)) = pressure_block(
+            sample.role,
+            sample.memory_full_avg10,
+            sample.max_memory_full_psi,
+        ) {
+            return (state, Some(reason));
         }
         if sample.amc_admissible == Some(false) {
             return (Saturated, Some("AMC reports no admission capacity"));
         }
         if sample.amc_source.as_deref() == Some("none") || remaining.is_none() {
             return (Unknown, Some("AMC headroom is unknown"));
+        }
+        // Admission failures must stay visible to an exclusive claim holder.
+        // Zero remaining headroom, however, may be the claim's own debit.
+        if self
+            .claims_on(host)
+            .any(|claim| adjacent || claim.exclusive)
+        {
+            return (Busy, Some("host has a conflicting claim"));
         }
         if remaining == Some(0) {
             return (Saturated, Some("no remaining memory headroom"));
@@ -1347,6 +1351,24 @@ impl ComputeTracker {
                 .unwrap_or_default(),
             reasons: capacity.reason.into_iter().map(str::to_owned).collect(),
         }
+    }
+}
+
+fn pressure_block(
+    role: HostRole,
+    psi: Option<f64>,
+    limit: Option<f64>,
+) -> Option<(HostAvailability, &'static str)> {
+    match (psi, limit) {
+        (Some(psi), Some(limit)) if psi > limit => {
+            Some((HostAvailability::Saturated, "memory PSI exceeds limit"))
+        }
+        (Some(_), Some(_)) => None,
+        _ if role == HostRole::Adjacent => Some((
+            HostAvailability::Unknown,
+            "memory PSI or its limit is unknown",
+        )),
+        _ => None,
     }
 }
 
