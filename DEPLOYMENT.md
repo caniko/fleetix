@@ -78,6 +78,26 @@ groups cannot replace service-level descendant containment. If the worker cannot
 reap a terminated child, it withholds automatic restoration and journals the need
 for operator inspection.
 
+## Evaluation gates
+
+Use `compute::evaluation::candidate` to check the recommended worker before
+requesting an exclusive claim. An adjacent worker needs fresh telemetry, confirmed
+attachment and AC power. After admission, call `qualify_claim` with a fresh
+snapshot. It checks the claim, boot and memory cap. A recommendation alone
+does not reserve capacity.
+
+`deployment::gate::before_prepare` lets the check use evaluation capacity
+first. Signal readiness only after releasing that capacity. A cache hit can
+return success without signalling. If the check fails after signalling, the
+caller still receives the preparation handle and must settle the work.
+
+For evaluation-only workers, pass `evaluation_args` a frozen `.drvPath`
+installable. Use only a worker you trust to evaluate that input. Check the
+returned derivation path and its presence on the build host after import
+before using `local_realise_args`. Neither helper proves the derivation came
+from the requested input. The caller owns transport, worker policy and
+cleanup. Confirm the remote scope has stopped before retrying locally.
+
 ## Integration
 
 Build `deployment-cli` or use the `fleetix-deploy` flake package. The pure

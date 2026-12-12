@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `fleetix::compute::evaluation` checks worker availability and calculates
+  evaluation memory limits without counting the caller's reservation twice.
+- `fleetix::deployment::gate` orders checks before speculative preparation
+  and provides Nix arguments for remote evaluation and local builds.
 - `fleetix mcp-serve --supply-only` serves only the supply tools (requires
   `--supply-root` and `--supply-inventory`, conflicts with `[PATH]`), skipping
   topology Pkl evaluation and omitting the base topology and host tools from

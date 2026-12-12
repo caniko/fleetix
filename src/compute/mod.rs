@@ -9,6 +9,9 @@ use std::fmt;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// Advisory evaluation placement and post-claim capacity checks.
+pub mod evaluation;
+
 /// Wire and persistence schema accepted by this module.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Maximum number of live tickets unless the caller overrides it.
