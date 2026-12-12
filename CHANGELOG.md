@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-12
+
 ### Added
 
 - `fleetix::compute::evaluation` checks worker availability and calculates
@@ -23,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The native build train skips dependencies behind restored outputs and
+  checks store paths in batches. The coordinator now records changes in a
+  write-ahead log. On upgrade it discards the old version 2 scheduling
+  journal and starts empty. The client wire protocol remains at version 2.
 - **Breaking (Rust API, `cli` + `mcp-server` features):**
   `fleetix::cli::Command::McpServe.path` changed from `PathBuf` to
   `Option<PathBuf>` and `Command::McpServe` gained `supply_only: bool`.
@@ -671,7 +677,8 @@ as H`) in aggregates. The automatic Canix-shaped flattening workaround is
   check
 - simit project metadata configuration
 
-[Unreleased]: https://github.com/caniko/fleetix/compare/0.10.2...HEAD
+[Unreleased]: https://github.com/caniko/fleetix/compare/0.18.0...HEAD
+[0.18.0]: https://github.com/caniko/fleetix/compare/0.17.0...0.18.0
 [0.10.2]: https://github.com/caniko/fleetix/compare/0.10.1...0.10.2
 [0.10.1]: https://github.com/caniko/fleetix/compare/0.10.0...0.10.1
 [0.10.0]: https://github.com/caniko/fleetix/compare/0.9.1...0.10.0
