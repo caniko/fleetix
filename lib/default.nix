@@ -176,6 +176,7 @@
 in rec {
   gpu = import ./gpu.nix;
   mcp = import ./mcp {inherit lib;};
+  modelRoles = import ./model-roles.nix;
   gatus = import ./gatus.nix {
     inherit lib;
     fleetixLib = {inherit hosts domains;};

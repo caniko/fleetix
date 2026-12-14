@@ -646,6 +646,7 @@
             normalized = self.lib.projections.normalize {inherit topology;};
           in
             pkgs.runCommand "fleetix-lib-helpers" {} ''
+              test "${toString (import ./tests/model-roles.nix {inherit (self.lib) modelRoles;})}" = "1"
               test "${self.lib.hosts.resolveHostAddress {
                 inherit topology;
                 hostName = "hub";

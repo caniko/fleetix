@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lib.modelRoles.resolve` selects a catalog route and effort for a role.
+  It checks the protocol, capabilities and privacy against the caller's
+  requirements. A requested profile must specify a supported effort.
+
 ## [0.18.0] - 2026-12-12
 
 ### Added
