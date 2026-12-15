@@ -53,6 +53,14 @@ Applications can register typed handlers and own authorization. See
   Like `vpn` sites, `lan` sites (in `lan`-scope ingress groups) get no managed
   CNAMEs or public probes. Validation rejects `dnsPublication = "managed"` for
   these private sites; consumers publish explicit records.
+- `services.resolveLocalHttpBackend { topology, hostName, endpointName, siteName }`
+  returns `loopbackAddress`, `port`, `hostname` and the HTTPS `origin` for a
+  service behind a reverse proxy on the same host. The site's final catch-all
+  route must proxy to the selected HTTP endpoint without stripping a prefix.
+  The helper selects the local listener, never a relay or fallback endpoint.
+- `hitkeep.serviceConfig` takes the same arguments and maps those facts to
+  HitKeep's `port`, `publicUrl` and `trustedProxies`. The [NixOS example](examples/hitkeep.nix)
+  enables the service and supplies a runtime key path.
 - `domains.publicationAddressIntents` renders A/AAAA ownership intents for
   explicit static destinations and directly published apexes.
 - `domains.zoneProvider` returns a declared zone's primary provider ID.
