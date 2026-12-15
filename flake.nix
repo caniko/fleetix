@@ -543,6 +543,10 @@
                   }
                 ];
               };
+              deployment.ingressGroups.public = {
+                scope = "public";
+                hosts = ["hub" "spoke"];
+              };
               services.endpoints = {
                 photos = {
                   port = 2283;
@@ -647,7 +651,15 @@
           in
             pkgs.runCommand "fleetix-lib-helpers" {} ''
               test "${toString (import ./tests/model-roles.nix {inherit (self.lib) modelRoles;})}" = "1"
-              test "${toString (import ./tests/hitkeep.nix {inherit (self.lib) hitkeep;})}" = "1"
+              test "${toString (import ./tests/local-http-backend.nix {
+                inherit topology;
+                inherit (nixpkgs) lib;
+                inherit (self.lib.services) resolveLocalHttpBackend;
+              })}" = "1"
+              test "${toString (import ./tests/hitkeep.nix {
+                inherit (nixpkgs) lib;
+                inherit (self.lib) hitkeep;
+              })}" = "1"
               test "${self.lib.hosts.resolveHostAddress {
                 inherit topology;
                 hostName = "hub";
