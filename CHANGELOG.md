@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lib.hitkeep.serviceConfig` derives HitKeep's NixOS settings from a
+  loopback endpoint and a site served by the same host.
 - `lib.modelRoles.resolve` selects a catalog route and effort for a role.
   It checks the protocol, capabilities and privacy against the caller's
   requirements. A requested profile must specify a supported effort.
