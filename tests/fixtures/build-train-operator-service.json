@@ -16,7 +16,7 @@
     "queue_limit": 128,
     "aging_seconds": 300,
     "planning_timeout_seconds": 180,
-    "policy": "81bc67d6105138d4e343df0f4459e7bc71e37af91bf463d69f093e08f3bb115b",
+    "policy": "75a6b390a4ef18ee0cf83f19cee770b4c400d38cf9a423e8e3d3f167835aa283",
     "fence_seconds": 3600
   },
   "builder": "alpha",
