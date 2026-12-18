@@ -118,8 +118,8 @@ pub struct Request {
     pub requested_by: String,
 }
 
-/// The spool directory canix approvals use: `$XDG_STATE_HOME/canix/ops` when
-/// that variable is absolute, else `$HOME/.local/state/canix/ops`.
+/// The spool directory fleetix approvals use: `$XDG_STATE_HOME/fleetix/ops` when
+/// that variable is absolute, else `$HOME/.local/state/fleetix/ops`.
 pub fn default_spool_dir() -> PathBuf {
     state_dir(
         std::env::var("XDG_STATE_HOME").ok(),
@@ -131,10 +131,10 @@ fn state_dir(xdg_state_home: Option<String>, home: Option<String>) -> PathBuf {
     if let Some(dir) = xdg_state_home {
         let path = PathBuf::from(dir);
         if path.is_absolute() {
-            return path.join("canix").join("ops");
+            return path.join("fleetix").join("ops");
         }
     }
-    PathBuf::from(home.unwrap_or_default()).join(".local/state/canix/ops")
+    PathBuf::from(home.unwrap_or_default()).join(".local/state/fleetix/ops")
 }
 
 /// `channel:user`, the requester identity stored with a transaction.
@@ -559,11 +559,11 @@ mod tests {
     use super::*;
 
     /// A real spool file, verbatim.
-    const REAL: &str = r#"{"id":"20261114T134329-d3d258","host":"atlas","title":"Restart the backup unit","reason":"The timer changed and the unit must reload it.","requested_by":"mcp:claude-code","source":{"t3Thread":"32c7f3c7-04c7-4353-8092-6eb2aa6b7121","claudeSession":"76d1ad97-dc94-4465-9b8e-8df4c99427e4"},"created":"2026-11-14T13:43:29.908777650+00:00","steps":[{"argv":["rm","-rf","--one-file-system","/data/scratch/tmp/regicide-b020"],"note":"Remove the stale scratch tree.","root":true},{"argv":["nix","store","gc"],"note":"Collect the freed store paths.","root":false}]}"#;
+    const REAL: &str = r#"{"id":"20261114T134329-d3d258","host":"alpha","title":"Restart the backup unit","reason":"The timer changed and the unit must reload it.","requested_by":"mcp:claude-code","source":{"t3Thread":"32c7f3c7-04c7-4353-8092-6eb2aa6b7121","claudeSession":"76d1ad97-dc94-4465-9b8e-8df4c99427e4"},"created":"2026-11-14T13:43:29.908777650+00:00","steps":[{"argv":["rm","-rf","--one-file-system","/data/scratch/tmp/regicide-b020"],"note":"Remove the stale scratch tree.","root":true},{"argv":["nix","store","gc"],"note":"Collect the freed store paths.","root":false}]}"#;
 
     fn request(argvs: &[&[&str]]) -> Request {
         Request {
-            host: "atlas".into(),
+            host: "alpha".into(),
             title: "Start the base backup".into(),
             reason: String::new(),
             steps: argvs
@@ -594,7 +594,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("20261114T134329-d3d258.json"), REAL).unwrap();
         let op = load(&dir.join("20261114T134329-d3d258.json")).unwrap();
-        assert_eq!(op.host, "atlas");
+        assert_eq!(op.host, "alpha");
         assert_eq!(op.requested_by, "mcp:claude-code");
         assert!(op.needs_root() && !op.steps[1].root);
         assert_eq!(
@@ -603,7 +603,7 @@ mod tests {
         );
         // The on-disk shape survives a round trip byte for byte.
         assert_eq!(serde_json::to_string(&op).unwrap(), REAL);
-        assert_eq!(pending(spool.path(), Some("atlas")).unwrap(), vec![op]);
+        assert_eq!(pending(spool.path(), Some("alpha")).unwrap(), vec![op]);
     }
 
     #[test]
@@ -611,7 +611,7 @@ mod tests {
         let spool = tempfile::tempdir().unwrap();
         let op = queue(
             spool.path(),
-            request(&[&["systemctl", "start", "pg-basebackup-atlas.service"]]),
+            request(&[&["systemctl", "start", "pg-basebackup-alpha.service"]]),
         )
         .unwrap();
         assert_eq!(op.title, "Start the base backup");
@@ -621,7 +621,7 @@ mod tests {
         let path = spool_path(spool.path(), PENDING, &op.id).unwrap();
         assert_eq!(load(&path).unwrap(), op);
         assert_eq!(pending(spool.path(), None).unwrap(), vec![op.clone()]);
-        assert_eq!(pending(spool.path(), Some("nomad")).unwrap(), []);
+        assert_eq!(pending(spool.path(), Some("north")).unwrap(), []);
         // The status snapshot carries the same transaction.
         let pending_op = crate::status::PendingOp::from(&op);
         assert_eq!(pending_op.id, op.id);
@@ -673,7 +673,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pending(spool.path(), None).unwrap(), []);
-        forged.host = "../atlas".into();
+        forged.host = "../alpha".into();
         write(&forged);
         assert_eq!(pending(spool.path(), None).unwrap(), []);
 
@@ -716,19 +716,19 @@ mod tests {
     }
 
     #[test]
-    fn spool_dir_is_canix_state_dir_plus_ops() {
+    fn spool_dir_is_fleetix_state_dir_plus_ops() {
         assert_eq!(
             state_dir(Some("/var/state".into()), Some("/home/x".into())),
-            PathBuf::from("/var/state/canix/ops")
+            PathBuf::from("/var/state/fleetix/ops")
         );
-        // A relative XDG_STATE_HOME is ignored, as in the canix state dir.
+        // A relative XDG_STATE_HOME is ignored, as in the fleetix state dir.
         assert_eq!(
             state_dir(Some("state".into()), Some("/home/x".into())),
-            PathBuf::from("/home/x/.local/state/canix/ops")
+            PathBuf::from("/home/x/.local/state/fleetix/ops")
         );
         assert_eq!(
             state_dir(None, None),
-            PathBuf::from(".local/state/canix/ops")
+            PathBuf::from(".local/state/fleetix/ops")
         );
         let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
         assert_eq!(requester("cli"), format!("cli:{user}"));

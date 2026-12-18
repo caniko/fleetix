@@ -75,9 +75,9 @@
   },
   {
     "contract": "fleetix.supply-facts.v1",
-    "vocabulary": "canix.supply-overlay.v1",
+    "vocabulary": "fleet.supply-overlay.v1",
     "producer": {
-      "name": "canix",
+      "name": "fleet",
       "version": "0.1.0"
     },
     "observedAt": "2026-10-26T06:05:00Z",

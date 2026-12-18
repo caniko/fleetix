@@ -1717,7 +1717,7 @@ mod tests {
         let fixture = |name: &str| fixtures.join(name).display().to_string();
         let (simit, overlay) = (
             fixture("simit-usage-facts.v1.json"),
-            fixture("canix-overlay.v1.json"),
+            fixture("fleet-overlay.v1.json"),
         );
         for by in ["blocker", "repo"] {
             let args = ["gaps", "--facts", &simit, "--facts", &overlay, "--by", by];

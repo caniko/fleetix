@@ -2600,7 +2600,7 @@ mod tests {
                 },
                 storage: crate::topology::Storage {
                     project_state_root: Some("ProjectState".to_string()),
-                    flake_root: Some("/data/can/canix".to_string()),
+                    flake_root: Some("/srv/fleet".to_string()),
                     ..Default::default()
                 },
                 ..Default::default()

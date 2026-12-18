@@ -827,8 +827,9 @@ dependencies = [
 
 [[package]]
 name = "fleetix"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "clap",
  "fleetix-sidecar",
@@ -853,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "fleetix-sidecar"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "clap",
  "miette",

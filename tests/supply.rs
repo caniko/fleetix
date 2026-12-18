@@ -83,7 +83,7 @@ fn blockers(docs: &[FactsDocument]) -> Vec<String> {
 #[test]
 fn fixtures_produce_expected_gaps() {
     let mut docs = supply::parse(&fixture("simit-usage-facts.v1.json")).unwrap();
-    docs.extend(supply::parse(&fixture("canix-overlay.v1.json")).unwrap());
+    docs.extend(supply::parse(&fixture("fleet-overlay.v1.json")).unwrap());
     let report = supply::gaps(&supply::build(&docs, None));
     let actual = serde_json::to_string_pretty(&report).unwrap() + "\n";
     let expected =
@@ -129,7 +129,7 @@ fn r1_merges_by_id_and_reports_contradictions() {
         }),
     );
     let second = doc(
-        "canix",
+        "fleet",
         json!({
             "nodes": [
                 {"id": "repo:h/o/r", "kind": "repo", "attrs": {"forge": "other", "landing": "direct", "ciTarget": null}},
@@ -146,7 +146,7 @@ fn r1_merges_by_id_and_reports_contradictions() {
         "null never blocks a later value"
     );
     assert!(!repo.attrs.contains_key("ciTarget"));
-    assert_eq!(repo.producers, ["simit", "canix"]);
+    assert_eq!(repo.producers, ["simit", "fleet"]);
     assert_eq!(graph.edges.len(), 1);
     assert_eq!(graph.edges[0].attrs["status"], "kept");
 
@@ -274,7 +274,7 @@ fn r4_requires_an_enabled_enrollment_of_the_row_orchestrator() {
             "capabilities": [row("ci.primary", json!({"forge": "h"}), "implemented", true, json!({"orchestrator": "updater"}))]
         }),
     );
-    let overlay = |edges: Value| doc("canix", json!({"edges": edges}));
+    let overlay = |edges: Value| doc("fleet", json!({"edges": edges}));
 
     assert_eq!(
         gaps(std::slice::from_ref(&facts)),
@@ -308,7 +308,7 @@ fn r4_requires_an_enabled_enrollment_of_the_row_orchestrator() {
     assert_eq!(report.gaps[0].blocker, "operator-disabled");
     assert_eq!(report.gaps[0].subcode.as_deref(), Some("pr-required"));
     assert_eq!(report.gaps[0].reason, "needs a PR");
-    assert_eq!(report.gaps[0].owner.as_deref(), Some("canix"));
+    assert_eq!(report.gaps[0].owner.as_deref(), Some("fleet"));
     assert_eq!(report.summary.drift.uncovered, 1);
 
     let unflagged = overlay(json!([enrolled("h/o/r", "updater/fleet", json!({}))]));
@@ -327,7 +327,7 @@ fn r4_requires_an_enabled_enrollment_of_the_row_orchestrator() {
 
     // Another producer's enrolled orchestrator covers the usage on its own.
     let alternate = doc(
-        "canix",
+        "fleet",
         json!({
             "edges": [enrolled("h/o/r", "converge/workspace", json!({"enabled": true}))],
             "capabilities": [row("ci.primary", json!({}), "implemented", true, json!({"orchestrator": "converge"}))]
@@ -338,7 +338,7 @@ fn r4_requires_an_enabled_enrollment_of_the_row_orchestrator() {
         [] as [(String, String, Option<String>, Option<String>); 0]
     );
     let alternate_unenrolled = doc(
-        "canix",
+        "fleet",
         json!({"capabilities": [row("ci.primary", json!({}), "implemented", true, json!({"orchestrator": "converge"}))]}),
     );
     assert_eq!(
@@ -360,7 +360,7 @@ fn r5_reports_expectations_until_some_producer_supplies_the_attr() {
     );
     let overlay = |revision: Value| {
         doc(
-            "canix",
+            "fleet",
             json!({"nodes": [{"id": "usage:h/o/r#ci.primary", "kind": "usage", "attrs": {"generatorRevision": revision}}]}),
         )
     };
@@ -388,7 +388,7 @@ fn r5_keeps_distinct_reasons_for_the_same_expectation() {
         doc(producer, json!({"nodes": [node]}))
     };
     let reasons: Vec<_> = supply::gaps(&supply::build(
-        &[expecting("simit", "first"), expecting("canix", "second")],
+        &[expecting("simit", "first"), expecting("fleet", "second")],
         None,
     ))
     .gaps
@@ -400,7 +400,7 @@ fn r5_keeps_distinct_reasons_for_the_same_expectation() {
         "{reasons:?}"
     );
     assert!(
-        reasons.contains(&("second".into(), Some("canix".into()))),
+        reasons.contains(&("second".into(), Some("fleet".into()))),
         "{reasons:?}"
     );
 }
@@ -412,7 +412,7 @@ fn blocker_summary_counts_usages_without_a_usage_kind() {
         &[
             doc("simit", json!({"nodes": [kindless]})),
             doc(
-                "canix",
+                "fleet",
                 json!({"nodes": [{"id": "usage:h/o/r#x", "kind": "usage", "attrs": {"state": "drift"}}]}),
             ),
             doc(
@@ -564,7 +564,7 @@ fn r6_ignores_runners_used_only_by_absent_usages() {
 #[test]
 fn walk_follows_edges_both_ways_within_depth() {
     let mut docs = supply::parse(&fixture("simit-usage-facts.v1.json")).unwrap();
-    docs.extend(supply::parse(&fixture("canix-overlay.v1.json")).unwrap());
+    docs.extend(supply::parse(&fixture("fleet-overlay.v1.json")).unwrap());
     let graph = supply::build(&docs, None);
     let ids = |report: &supply::PathReport| -> Vec<(String, usize)> {
         report
@@ -602,7 +602,7 @@ fn walk_follows_edges_both_ways_within_depth() {
                 1
             ),
             ("orchestrator:simit-updater/fleet".into(), 1),
-            ("orchestrator:canix-converge/workspace".into(), 1),
+            ("orchestrator:fleet-converge/workspace".into(), 1),
         ]
     );
     assert_eq!(
@@ -692,7 +692,7 @@ fn budget_follows_pools_triggers_enrollment_and_metering() {
         json!({}),
     );
     let facts = doc(
-        "canix",
+        "fleet",
         json!({
             "nodes": [a, b, c, {"id": "orchestrator:updater/x", "kind": "orchestrator", "attrs": {"runsPerUpdate": 3}}],
             "edges": [
@@ -770,7 +770,7 @@ fn budget_follows_pools_triggers_enrollment_and_metering() {
 fn budget_rejects_invalid_inputs_and_only_unrestricted_push_duplicates() {
     let workflow = |branches: Value, agent_minutes: i64| {
         doc(
-            "canix",
+            "fleet",
             json!({
                 "nodes": [{"id": "workflow:h/o/a#w", "kind": "workflow", "attrs": {
                     "observed": {"runs": 1, "agentMinutes": agent_minutes, "byLane": {"push:branch": 10}},
@@ -902,7 +902,7 @@ fn budget_rejects_conflicting_facts_and_keeps_totals_consistent() {
         supply::budget(&supply::build(docs, Some(&topology)), "updater", 1.0)
     };
 
-    let error = run(&[workflow("simit", 10.0), workflow("canix", 20.0)]).unwrap_err();
+    let error = run(&[workflow("simit", 10.0), workflow("fleet", 20.0)]).unwrap_err();
     assert!(error.to_string().contains("workflow:h/o/a#w"), "{error}");
 
     // 0.6 observed + 0.6 updater: rounded components 1 + 1, not round(1.2).

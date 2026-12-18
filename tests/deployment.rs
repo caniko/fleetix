@@ -70,7 +70,7 @@ fn plan() -> Plan {
     Plan {
         version: SCHEMA_VERSION,
         id: "deploy-2026-11-06".into(),
-        target: "atlas".into(),
+        target: "alpha".into(),
         backend: Backend::Nixos,
         candidate: CANDIDATE.into(),
         expected_system: Some(PREVIOUS.into()),
@@ -213,7 +213,7 @@ fn invalid_ids_paths_and_baselines_are_rejected() {
         assert_invalid_field(candidate.validate(&binding(), &admission(), 1_000), "id");
     }
 
-    for target in ["", "Atlas", "atlas.edge", "atlas/edge", "-atlas", "atlas-"] {
+    for target in ["", "Alpha", "alpha.edge", "alpha/edge", "-alpha", "alpha-"] {
         let mut candidate = plan();
         candidate.target = target.into();
         assert_invalid_field(

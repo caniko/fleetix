@@ -583,7 +583,7 @@ fn diff_reports_added_removed_and_revision_changes_per_producer() {
 #[test]
 fn graph_json_round_trips_with_its_contract_and_rebuilds_adjacency() {
     let mut docs = supply::parse(&fixture("simit-usage-facts.v1.json")).unwrap();
-    docs.extend(supply::parse(&fixture("canix-overlay.v1.json")).unwrap());
+    docs.extend(supply::parse(&fixture("fleet-overlay.v1.json")).unwrap());
     let graph = supply::build(&docs, None);
     let encoded = serde_json::to_string_pretty(&graph).unwrap();
     let value: Value = serde_json::from_str(&encoded).unwrap();

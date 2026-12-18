@@ -848,7 +848,7 @@
     {
       "from": "usage:github.com/example/drifted#ci.publish",
       "kind": "runsOn",
-      "to": "runner:github.com/atlas"
+      "to": "runner:github.com/alpha"
     },
     {
       "from": "usage:github.com/example/drifted#ci.publish",
@@ -883,7 +883,7 @@
     {
       "from": "usage:github.com/example/drifted#release.workflow",
       "kind": "publishesTo",
-      "to": "cache:canix"
+      "to": "cache:fleet"
     },
     {
       "from": "usage:github.com/example/drifted#release.workflow",
@@ -938,7 +938,7 @@
     {
       "from": "workflow:github.com/example/drifted#.github/workflows/publish-crate.yaml",
       "kind": "runsOn",
-      "to": "runner:github.com/atlas"
+      "to": "runner:github.com/alpha"
     },
     {
       "from": "workflow:github.com/example/drifted#.github/workflows/publish-crate.yaml",
@@ -968,7 +968,7 @@
       "attrs": {
         "url": "https://attic.example"
       },
-      "id": "cache:canix",
+      "id": "cache:fleet",
       "kind": "cache"
     },
     {
@@ -1089,9 +1089,9 @@
     {
       "attrs": {
         "forgeHost": "github.com",
-        "label": "atlas"
+        "label": "alpha"
       },
-      "id": "runner:github.com/atlas",
+      "id": "runner:github.com/alpha",
       "kind": "runner"
     },
     {
@@ -1590,7 +1590,7 @@
       "attrs": {
         "generated": true,
         "labels": [
-          "atlas",
+          "alpha",
           "self-hosted"
         ],
         "path": ".github/workflows/publish-crate.yaml",

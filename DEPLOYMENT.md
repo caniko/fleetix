@@ -101,11 +101,11 @@ cleanup. Confirm the remote scope has stopped before retrying locally.
 ## Integration
 
 Build `deployment-cli` or use the `fleetix-deploy` flake package. The pure
-contract API works with `default-features = false`. `canix-toolbelt` supplies
+contract API works with `default-features = false`. Toolbelt supplies
 optional fixed-policy system and user units. Consumers own inventory, allowed
 effects, and application-specific verifiers. Harbor-DB owns database custody
 and compatibility.
 
 Enabling this feature alone neither migrates existing integrated Home Manager profiles nor enables unattended
 deployment on a host. Adoption requires reviewed policy and restoration qualification.
-There is no Canix runtime dependency.
+The runtime does not call downstream CLIs.

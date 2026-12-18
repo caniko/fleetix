@@ -181,10 +181,10 @@ qualified immutable Simit revision. Store `CRATES_IO_API_TOKEN` only in the
 repository or organization credentials to the tag-controlled workflow. For release
 recovery, retry the original signed-tag run.
 
-Canix needs Fleetix `0.6.1` or later for `Train::dispatch_where`; verify
-publication before upgrading the Cargo dependency. CI retains repository Nix
-module checks; Rust consumers resolve and build the published library through
-Cargo alone.
+Enable `nixos` for conventional NixOS rebuilds through `fleetix::deployment::nixos`.
+The caller supplies inventory, guard hooks and publication policy. Applications
+sharing an existing operations spool must pass its path explicitly; the default
+is now `$XDG_STATE_HOME/fleetix/ops`.
 See [product boundaries](ARCHITECTURE.md) for the deployment extraction contract.
 See [shared native construction](BUILD_TRAIN.md) for the optional build-train
 library, standalone request lifecycle and builder-local NixOS service.
@@ -206,13 +206,12 @@ fleetix pkl-to-nix examples/Topology.pkl topology.nix
 ```
 
 The [sidecar crate](crates/fleetix-sidecar/README.md) owns evaluation, rendering,
-dependency caching, and atomic writes. It needs no Fleetix topology, Canix, Nix,
+dependency caching, and atomic writes. It needs no Fleetix topology, Nix,
 or external Pkl executable. Standalone `check` compares bytes without writing
 output or cache; drift exits 2. Compare evaluated Nix values to allow formatting
-changes, as Canix does.
+changes.
 
-`fleetix::pkl_to_nix` re-exports the library for existing callers, including
-`canix config generate`, `canix config check`, and `canix config render`.
+`fleetix::pkl_to_nix` re-exports the library for existing callers.
 Library-only consumers can use `fleetix-sidecar` directly with defaults off
 after verifying publication. Publish the sidecar before dependent Fleetix
 releases. Nix packages/apps support installation and qualification; generation

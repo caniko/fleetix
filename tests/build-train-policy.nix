@@ -2,7 +2,7 @@
 let
   cfg = {
     enable = true;
-    builder = "atlas";
+    builder = "alpha";
     user = "can";
     serviceScope = "system";
     package.executable = "/tools/fleetix";
@@ -25,7 +25,7 @@ let
     config = {
       fleetix.services.buildTrain = cfg;
       nix.package.executable = "/tools/nix";
-      networking.hostName = "atlas";
+      networking.hostName = "alpha";
       users.users.can = {};
     };
     lib = {

@@ -40,7 +40,7 @@ fn test_policy(root: &Path) -> Policy {
     }
     Policy {
         version: 1,
-        host: "atlas".into(),
+        host: "alpha".into(),
         state_dir,
         lock_path: root.join("switch.lock"),
         containers: Containers {
@@ -893,7 +893,7 @@ fn host_lock_is_one_stable_anchor_across_threads() {
 }
 
 #[test]
-fn host_lock_accepts_the_existing_read_only_canix_anchor_without_changing_it() {
+fn host_lock_accepts_the_existing_read_only_fleet_anchor_without_changing_it() {
     let root = TempDir::new().unwrap();
     let policy = test_policy(root.path());
     fs::write(&policy.lock_path, "").unwrap();

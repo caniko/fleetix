@@ -153,11 +153,11 @@
   "gaps": [
     {
       "repository": null,
-      "node": "orchestrator:canix-converge/workspace",
+      "node": "orchestrator:fleet-converge/workspace",
       "usageKind": null,
       "blocker": "generator-pin-skew",
-      "reason": "canix-converge pins simit 432cde7 while simit-updater/fleet pins 5f6078c.",
-      "owner": "canix",
+      "reason": "fleet-converge pins simit 432cde7 while simit-updater/fleet pins 5f6078c.",
+      "owner": "fleet",
       "source": "producer"
     },
     {

@@ -1,10 +1,10 @@
 //! Pure contract for a recoverable, unattended deployment.
 //!
-//! Nothing here performs I/O: no processes, filesystem access, activation, or
-//! clock reads. Runtime code captures the actual previous identities, sends the
-//! canonical [`Binding`] JSON to a root-installed admission command, persists
-//! the returned [`Admission`] and the [`Transaction`], and performs the trial,
-//! verification, commit, or restoration itself.
+//! The core contract performs no I/O. The optional `nixos` backend and runtime
+//! capture the actual previous identities, send the
+//! canonical [`Binding`] JSON to a root-installed admission command, persist
+//! the returned [`Admission`] and the [`Transaction`], and perform the trial,
+//! verification, commit, or restoration.
 //!
 //! Trust boundaries:
 //!
@@ -30,6 +30,8 @@ use std::fmt;
 pub mod gate;
 #[cfg(all(unix, feature = "deployment-runtime"))]
 mod native;
+#[cfg(feature = "nixos")]
+pub mod nixos;
 #[cfg(all(unix, feature = "deployment-runtime"))]
 pub mod runtime;
 #[cfg(all(unix, feature = "deployment-runtime"))]

@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-18
+
 ### Added
 
+- The `nixos` feature exposes rebuild routing, staged activation, recovery checkpoints, deployment leases, SSH probes and dependency-ordered activation waves.
+
+### Changed
+
+- Operations default to `$XDG_STATE_HOME/fleetix/ops`. Pass `--spool` to inspect or heal a previously configured spool.
 - `lib.services.resolveLocalHttpBackend` derives a loopback listener and
   HTTPS origin from an endpoint and site on the same host.
   `lib.hitkeep.serviceConfig` maps those values to HitKeep's NixOS options.
@@ -164,7 +171,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of `commands` and `notes`. Every step needs a printable note, and
   `root` is explicit; a step without it runs as the approving operator.
   `Op::needs_root` tells the approver whether to ask for privilege at all.
-  The spool moves to `$XDG_STATE_HOME/canix/ops`. Old `rops` spool files are
+  The spool moves under the operator’s XDG state directory. Old `rops` spool files are
   not read.
 
 ## [0.13.0] - 2026-11-17
@@ -217,7 +224,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fleetix::rops` owns the root-transaction ("rops") spool contract: `Op`,
   `Source`, `queue`, `validate`, `load`, `pending` and the `pending/`,
   `running/`, `done/` and `watch/` state names. It writes the exact files
-  `canix host rops` approves, so another tool can queue a transaction; host
+  the operator approves, so another tool can queue a transaction; host
   lookup, approval, sudo and watchers stay with the caller.
 
 ## [0.11.1] - 2026-11-14
@@ -514,7 +521,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crates using version 0.6.0 so the sidecar prerequisite publishes before Fleetix.
 - Move the existing renderer, dependency-aware cache and atomic sidecar writer
   into the shared crate. Preserve `fleetix::pkl_to_nix` and the Fleetix CLI so
-  Canix's configuration commands retain the same implementation and output.
+  Downstream configuration commands retain the same implementation and output.
 - Qualify both workspace members in the Rust Nix gates and expose the standalone
   `fleetix-sidecar` package. Registry rollout requires publishing that prerequisite
   before its consuming Fleetix release.
@@ -654,7 +661,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public virtual-address placement, allowing consumers to import one schema.
 - Pkl evaluation and sidecar generation now follow the entrypoint's declared
   imports, regardless of its filename. Use named imports (`import "Host.pkl"
-as H`) in aggregates. The automatic Canix-shaped flattening workaround is
+as H`) in aggregates. The automatic fleet-specific flattening workaround is
   removed; custom sections and schema metadata are preserved in raw exports.
   Nix consumers can use the existing normalization facade for nullable fields.
 

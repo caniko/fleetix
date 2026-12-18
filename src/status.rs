@@ -311,11 +311,11 @@ mod tests {
             generated_at: "2026-11-10T03:10:00Z".into(),
             target_revision: Some("new".into()),
             hosts: vec![
-                host("atlas", Health::Healthy, Some("new")),
-                host("nomad", Health::Healthy, Some("old")),
-                host("murph", Health::Unreachable, None),
+                host("alpha", Health::Healthy, Some("new")),
+                host("north", Health::Healthy, Some("old")),
+                host("maple", Health::Unreachable, None),
                 // Built from an uncommitted tree: unknown, not outdated.
-                host("starlord", Health::Healthy, None),
+                host("south", Health::Healthy, None),
             ],
             monitoring: Monitoring::default(),
             pending_ops: Vec::new(),
@@ -340,12 +340,12 @@ mod tests {
             error: None,
             hosts: vec![
                 NightlyHost {
-                    host: "nomad".into(),
+                    host: "north".into(),
                     outcome: NightlyOutcome::Failed,
                     detail: Some("health check failed".into()),
                 },
                 NightlyHost {
-                    host: "murph".into(),
+                    host: "maple".into(),
                     outcome: NightlyOutcome::Offline,
                     detail: None,
                 },

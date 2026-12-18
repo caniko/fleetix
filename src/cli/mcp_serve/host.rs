@@ -338,16 +338,16 @@ mod tests {
     #[test]
     fn oom_events_attribute_group_kills_to_their_event() {
         let log = "\
-2026-11-08T18:19:56+0100 atlas kernel: g++ invoked oom-killer: gfp_mask=0xcc0
-2026-11-08T18:19:56+0100 atlas kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=nix-daemon.service,mems_allowed=0,oom_memcg=/canix.slice/nix-builders,task_memcg=/canix.slice/nix-builders/uid-30015,task=cc1plus,pid=31000,uid=30015
-2026-11-08T18:19:56+0100 atlas kernel: Memory cgroup out of memory: Killed process 31000 (cc1plus) total-vm:1kB
-2026-11-08T18:19:56+0100 atlas kernel: Killed process 30790 (g++) total-vm:1kB
-2026-11-08T18:19:56+0100 atlas kernel: Tasks in /canix.slice/nix-builders/uid-30015 are going to be killed due to memory.oom.group set
-2026-11-08T18:19:56+0100 atlas kernel: Killed process 31001 (cc1plus) total-vm:1kB
+2026-11-08T18:19:56+0100 alpha kernel: g++ invoked oom-killer: gfp_mask=0xcc0
+2026-11-08T18:19:56+0100 alpha kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=nix-daemon.service,mems_allowed=0,oom_memcg=/fleet.slice/nix-builders,task_memcg=/fleet.slice/nix-builders/uid-30015,task=cc1plus,pid=31000,uid=30015
+2026-11-08T18:19:56+0100 alpha kernel: Memory cgroup out of memory: Killed process 31000 (cc1plus) total-vm:1kB
+2026-11-08T18:19:56+0100 alpha kernel: Killed process 30790 (g++) total-vm:1kB
+2026-11-08T18:19:56+0100 alpha kernel: Tasks in /fleet.slice/nix-builders/uid-30015 are going to be killed due to memory.oom.group set
+2026-11-08T18:19:56+0100 alpha kernel: Killed process 31001 (cc1plus) total-vm:1kB
 ";
         let events = parse_oom_events(log);
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["oom_memcg"], "/canix.slice/nix-builders");
+        assert_eq!(events[0]["oom_memcg"], "/fleet.slice/nix-builders");
         assert_eq!(events[0]["uid"], "30015");
         assert_eq!(events[0]["time"], "2026-11-08T18:19:56+0100");
         assert_eq!(events[0]["killedProcesses"], 3);

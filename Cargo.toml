@@ -1,6 +1,6 @@
 [package]
 name = "fleetix"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Fleet topology library — typed Pkl schema, Rust bindings, Nix modules"
@@ -62,7 +62,7 @@ too_many_lines = "allow"
 cast_precision_loss = "allow"
 
 [workspace.dependencies]
-fleetix-sidecar = { version = "0.18.0", path = "crates/fleetix-sidecar", default-features = false }
+fleetix-sidecar = { version = "0.19.0", path = "crates/fleetix-sidecar", default-features = false }
 pklx = "0.2.1"
 miette = "7"
 serde = { version = "1", features = ["derive"] }
@@ -91,6 +91,7 @@ path = "src/bin/fleetix-surfaces.rs"
 required-features = ["service-surfaces-cli"]
 
 [dependencies]
+anyhow = { version = "1", optional = true }
 fleetix-sidecar = { workspace = true, optional = true }
 pklx = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
@@ -122,6 +123,7 @@ mcp-server = ["dep:rmcp", "dep:tokio", "dep:tokio-util", "tokio/io-util", "tokio
 build-train-runtime = ["dep:fs2", "dep:libc"]
 build-train-native = ["build-train-runtime", "dep:nix-manager-core"]
 build-train-cli = ["build-train-native", "dep:clap", "dep:signal-hook"]
+nixos = ["dep:anyhow", "dep:nix-manager-core"]
 deployment-runtime = ["dep:fs2", "dep:libc", "dep:signal-hook"]
 deployment-cli = ["deployment-runtime", "dep:clap"]
 service-surfaces-runtime = ["dep:fs2", "dep:libc"]
