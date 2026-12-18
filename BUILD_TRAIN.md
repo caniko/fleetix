@@ -15,7 +15,7 @@ Each request is ready as soon as its own exact outputs are valid.
 
 The production `fleetixCrate` enables `cli,build-train-cli`. Pure scheduler
 users can disable default features. Native graph discovery, substitution, and
-realization use published `nix-manager-core`, without Toolbelt or Canix checkouts.
+realization use published `nix-manager-core`, without downstream checkouts.
 
 The caller freezes and roots source, evaluates exact derivations, runs live
 preflight and host admission, publishes/transfers outputs, and owns target

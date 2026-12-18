@@ -158,7 +158,7 @@ rooted. Unknown live state never counts as an empty slot.
 
 All host-activation frontends must share `lockPath`. Never remove a persistent
 anchor to clear contention. Set `manageLockAnchor = false` if the host already
-owns that exact anchor; Canix does this and rejects divergent paths. Existing
+owns that exact anchor. Reject divergent paths before activation. Existing
 root-owned read-only anchors work without mode changes.
 
 The Linux native backend needs pidfds and `close_range(CLOEXEC)` (Linux 5.11+
@@ -182,7 +182,5 @@ PostgreSQL, workers, network fencing, isolated credentials, rollback and reboot.
 Evaluate fixtures locally; run heavy VM/package gates in PR CI.
 
 Toolbelt's `nixosModules.service-surfaces` aliases options to this engine.
-First pin a published Fleetix revision exporting the module. Canix's prepared
-adapter retains `/run/lock/canix/switch.lock`; current host defaults don't import
-it until published inputs and service/data migration qualify. There's no
-local-checkout dependency or second promoter.
+Pin a published Fleetix revision exporting the module. Keep the existing host
+lock path and qualify service and data migration before importing it.

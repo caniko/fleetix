@@ -6,7 +6,7 @@ observations; Fleetix merges them without committing facts to topology.
 
 Fleetix owns `fleetix.supply-facts.v1` and the generic rules. Producers own
 usage kinds, attributes and blocker codes: Simit emits `simit.usage-facts.v1`
-with its capability matrix; an operator emits `canix.supply-overlay.v1` with
+with its capability matrix; an operator emits `fleet.supply-overlay.v1` with
 enrollment policy and receipts. Fleetix never interprets producer usage kinds.
 
 ## Document

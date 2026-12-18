@@ -61,16 +61,16 @@ fn connection_discovery_fails_closed_except_for_absent_default() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("connection.json");
     assert!(
-        Connection::discover("atlas", None, &path)
+        Connection::discover("alpha", None, &path)
             .unwrap()
             .is_none()
     );
-    assert!(Connection::discover("atlas", Some(&path), &path).is_err());
+    assert!(Connection::discover("alpha", Some(&path), &path).is_err());
     symlink(temp.path().join("missing.json"), &path).unwrap();
-    assert!(Connection::discover("atlas", None, &path).is_err());
+    assert!(Connection::discover("alpha", None, &path).is_err());
     std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, "malformed").unwrap();
-    assert!(Connection::discover("atlas", None, &path).is_err());
+    assert!(Connection::discover("alpha", None, &path).is_err());
     let service = service();
     let connection = Connection {
         builder: service.builder,
@@ -81,13 +81,13 @@ fn connection_discovery_fails_closed_except_for_absent_default() {
     };
     std::fs::write(&path, serde_json::to_vec(&connection).unwrap()).unwrap();
     assert_eq!(
-        Connection::discover("atlas", None, &path)
+        Connection::discover("alpha", None, &path)
             .unwrap()
             .unwrap()
             .policy,
         connection.policy
     );
-    assert!(Connection::discover("murph", None, &path).is_err());
+    assert!(Connection::discover("maple", None, &path).is_err());
 }
 
 #[test]

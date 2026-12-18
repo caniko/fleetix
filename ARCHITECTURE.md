@@ -13,17 +13,17 @@ policy/journal. See [SERVICE_SURFACES.md](SERVICE_SURFACES.md). Existing
 The optional `build-train-native` construction layer composes published
 `nix-manager-core` and provides explicit immutable service and connection
 contracts, a standalone lifecycle, and a NixOS module. See
-[BUILD_TRAIN.md](BUILD_TRAIN.md). Callers own publication, target transfer, live
-resource admission, and activation until those deployment slices are extracted.
+[BUILD_TRAIN.md](BUILD_TRAIN.md). The `nixos` backend plans builds and coordinates
+transfer and activation. Callers supply publication, admission and host guards.
 
 ## Layering
 
-- Fleetix runs independently of canix-toolbelt and Canix. Explicit topology,
+- Fleetix runs independently of downstream tools. Explicit topology,
   source, state, tool, and policy inputs replace assumptions about paths, users,
   repos, or fleet names.
-- canix-toolbelt layers architecture conventions and reusable integrations on
+- Toolbelt layers architecture conventions and reusable integrations on
   Fleetix. It must not contain a second generic deployment engine.
-- Canix calls shared libraries with its own fleet data and policy.
+- Consumers call shared libraries with their own fleet data and policy.
 - Specialist engines (Nix management, secrets, Crossbow, Harbor) keep ownership.
   Fleetix need not absorb every crate.
 
@@ -42,7 +42,7 @@ identities.
 Remote delegation requires protocol compatibility and builder-first rollout.
 
 Test independent synthetic consumers using registry dependencies, without a
-Canix checkout or Nix source injection. Library compilation and pure operations must
+downstream checkout or Nix source injection. Library compilation and pure operations must
 work without Nix; deployment may call explicitly configured Nix/SSH tools.
 Track implementation and target status separately until all gates pass.
 

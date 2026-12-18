@@ -19,7 +19,7 @@
     "policy": "042d72fa94a66f2d66d1b1995c9a28c79a088346e613971cade1a765b444ecf1",
     "fence_seconds": 3600
   },
-  "builder": "atlas",
+  "builder": "alpha",
   "admission_contract": "qualified-resource-policy",
   "memory_max": "1G"
 }

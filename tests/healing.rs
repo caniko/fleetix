@@ -15,7 +15,7 @@ fn ops_spool_requeue_complete_dropping_and_summarize() {
     let op = ops::queue(
         spool.path(),
         Request {
-            host: "atlas".into(),
+            host: "alpha".into(),
             title: "Rotate credentials".into(),
             reason: "Expiring soon".into(),
             steps: vec![Step {
@@ -37,7 +37,7 @@ fn ops_spool_requeue_complete_dropping_and_summarize() {
         ops::spool_path(spool.path(), ops::RUNNING, &op.id).unwrap(),
     )
     .unwrap();
-    assert_eq!(ops::running(spool.path(), Some("atlas")).unwrap().len(), 1);
+    assert_eq!(ops::running(spool.path(), Some("alpha")).unwrap().len(), 1);
     assert!(ops::requeue(spool.path(), &op.id).unwrap());
     // Idempotent second call when already moved back to pending/.
     assert!(!ops::requeue(spool.path(), &op.id).unwrap());

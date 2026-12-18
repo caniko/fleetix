@@ -19,7 +19,7 @@
     "policy": "81bc67d6105138d4e343df0f4459e7bc71e37af91bf463d69f093e08f3bb115b",
     "fence_seconds": 3600
   },
-  "builder": "atlas",
+  "builder": "alpha",
   "admission_contract": "[\"fleetix-train-operator\",\"can\",\"qualified-resource-policy\"]",
   "memory_max": "1G"
 }

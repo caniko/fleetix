@@ -2,7 +2,7 @@
 
 use fleetix::pkl_to_nix::{CacheOptions, EvalOptions, WriteOutcome, write_with_cache_sync};
 
-/// Exercise the synchronous API used by Canix, including the evaluator option
+/// Exercise the synchronous API used by downstream clients, including the evaluator option
 /// type shared with Fleetix's Pkl loader, without enabling either frontend.
 #[test]
 fn embedded_consumer_keeps_the_fleetix_api() {

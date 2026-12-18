@@ -1731,7 +1731,7 @@ mod tests {
     fn fixture_policy() -> Policy {
         Policy {
             version: 1,
-            host: "atlas".into(),
+            host: "alpha".into(),
             state_dir: PathBuf::from("/var/lib/fleetix-surfaces"),
             lock_path: PathBuf::from("/run/lock/fleetix/switch.lock"),
             containers: Containers {
@@ -1775,7 +1775,7 @@ mod tests {
         symlink(&target, &link).unwrap();
 
         let policy = load_policy_with_store_root(&link, &store).unwrap();
-        assert_eq!(policy.host, "atlas");
+        assert_eq!(policy.host, "alpha");
     }
 
     #[test]

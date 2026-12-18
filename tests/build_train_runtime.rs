@@ -53,7 +53,7 @@ struct TestBackend {
 }
 impl Backend for TestBackend {
     fn plan(&self, request: &Request) -> Result<Graph, String> {
-        if request.target == "murph" && self.block_plan.load(Ordering::Relaxed) {
+        if request.target == "maple" && self.block_plan.load(Ordering::Relaxed) {
             self.plan_entered.store(true, Ordering::Relaxed);
             let mut released = self.plan_released.lock().unwrap();
             while !*released {
@@ -125,13 +125,13 @@ impl Backend for TestBackend {
             return Err(format!("backend diagnostic: {}", "é".repeat(600_000)));
         }
         let entries: Vec<(&str, Vec<&str>)> = match request.target.as_str() {
-            "atlas" => vec![
-                ("atlas", vec!["busy", "exclusive", "shared"]),
+            "alpha" => vec![
+                ("alpha", vec!["busy", "exclusive", "shared"]),
                 ("busy", vec![]),
                 ("exclusive", vec![]),
                 ("shared", vec![]),
             ],
-            "murph" => vec![("murph", vec!["shared"]), ("shared", vec![])],
+            "maple" => vec![("maple", vec!["shared"]), ("shared", vec![])],
             "batch-restore" => vec![
                 ("batch-restore", vec!["cached", "missing"]),
                 ("cached", vec![]),
@@ -373,7 +373,7 @@ fn responsive(client: &Client, command: Command) -> Reply {
 fn invalid_or_unjournaled_intake_never_creates_preparation_roots() {
     let server = Server::start();
     let client = server.client();
-    let mut invalid = request("invalid", "murph");
+    let mut invalid = request("invalid", "maple");
     invalid.target.clear();
     assert!(
         client
@@ -387,7 +387,7 @@ fn invalid_or_unjournaled_intake_never_creates_preparation_roots() {
     let saved = server.config.state_dir.join("train.saved");
     std::fs::rename(&path, &saved).unwrap();
     std::fs::create_dir(&path).unwrap();
-    let result = client.call(Command::Register(request("unsaved", "murph")));
+    let result = client.call(Command::Register(request("unsaved", "maple")));
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(&saved, &path).unwrap();
     assert!(result.is_err());
@@ -410,7 +410,7 @@ fn partial_initial_retention_failure_keeps_retirable_intake_after_restart() {
         .store(true, Ordering::Relaxed);
     assert!(
         client
-            .call(Command::Register(request("m", "murph")))
+            .call(Command::Register(request("m", "maple")))
             .unwrap_err()
             .contains("initial retention")
     );
@@ -522,7 +522,7 @@ fn detached_registration_waiters_release_connection_and_reattachment_capacity() 
     // Fill both the eight-per-attempt waiter budget and the global 64-socket
     // budget with detached clients while the first planner remains blocked.
     for attempt in 0..8 {
-        let request = request(&format!("detached-{attempt}"), "murph");
+        let request = request(&format!("detached-{attempt}"), "maple");
         for _ in 0..8 {
             let error = client
                 .register_for(request.clone(), Duration::from_millis(60), &stop)
@@ -542,7 +542,7 @@ fn detached_registration_waiters_release_connection_and_reattachment_capacity() 
     }
     let error = client
         .register_for(
-            request("detached-0", "murph"),
+            request("detached-0", "maple"),
             Duration::from_millis(60),
             &stop,
         )
@@ -604,7 +604,7 @@ fn oversized_legacy_fence_returns_a_diagnostic_and_survives_restart() {
     let mut state = Train::new(server.config.policy.clone(), server.config.aging_seconds);
     // Version 2 previously accepted this identity within a one-MiB request.
     // Its fence repeats the identity, so the retained reply no longer fits.
-    let mut legacy = request("legacy", "atlas");
+    let mut legacy = request("legacy", "alpha");
     legacy.attempt = "x".repeat(600_000);
     state.register(legacy.clone(), false).unwrap();
     let token = state.fence(&legacy.attempt, unix_now(), 3600).unwrap();
@@ -646,10 +646,10 @@ fn partial_request_does_not_block_status_cancellation_fences_or_worker_completio
 
     let mut server = Server::start();
     let client = server.client();
-    client.call(Command::Submit(request("a", "atlas"))).unwrap();
+    client.call(Command::Submit(request("a", "alpha"))).unwrap();
     eventually(|| server.backend.started.lock().unwrap().as_slice() == ["busy"]);
     client
-        .call(Command::Register(request("m", "murph")))
+        .call(Command::Register(request("m", "maple")))
         .unwrap();
     let mut partial = UnixStream::connect(&server.config.socket).unwrap();
     partial.write_all(b"{").unwrap();
@@ -724,12 +724,12 @@ fn trickling_request_has_one_absolute_delivery_deadline() {
 fn blocked_planning_does_not_block_completion_status_cancellation_or_fences() {
     let server = Server::start();
     let client = server.client();
-    client.call(Command::Submit(request("a", "atlas"))).unwrap();
+    client.call(Command::Submit(request("a", "alpha"))).unwrap();
     eventually(|| server.backend.started.lock().unwrap().as_slice() == ["busy"]);
     server.backend.block_plan.store(true, Ordering::Relaxed);
     let joining = client.clone();
     let registration =
-        std::thread::spawn(move || joining.call(Command::Register(request("m", "murph"))));
+        std::thread::spawn(move || joining.call(Command::Register(request("m", "maple"))));
     eventually(|| server.backend.plan_entered.load(Ordering::Relaxed));
     assert_eq!(
         responsive(&client, Command::Status("m".into())).outcome,
@@ -759,7 +759,7 @@ fn blocked_planning_does_not_block_completion_status_cancellation_or_fences() {
             .lock()
             .unwrap()
             .iter()
-            .any(|target| target == "murph")
+            .any(|target| target == "maple")
     );
 }
 
@@ -768,7 +768,7 @@ fn terminal_history_does_not_exhaust_active_request_capacity() {
     let server = Server::with_limit(1);
     let client = server.client();
     client
-        .call(Command::Submit(request("first", "murph")))
+        .call(Command::Submit(request("first", "maple")))
         .unwrap();
     eventually(|| {
         client
@@ -778,7 +778,7 @@ fn terminal_history_does_not_exhaust_active_request_capacity() {
             == Some(Outcome::Ready)
     });
     client
-        .call(Command::Submit(request("second", "murph")))
+        .call(Command::Submit(request("second", "maple")))
         .unwrap();
     eventually(|| {
         client
@@ -804,7 +804,7 @@ fn shared_failure_retry_preserves_capacity_and_other_outcomes_after_restart() {
     let mut state: Train =
         serde_json::from_reader(std::fs::File::open(&state_path).unwrap()).unwrap();
     for attempt in ["first", "second"] {
-        let request = request(attempt, "murph");
+        let request = request(attempt, "maple");
         let graph = server.backend.plan(&request).unwrap();
         state.submit(request, graph, 0).unwrap();
     }
@@ -834,7 +834,7 @@ fn shared_failure_retry_preserves_capacity_and_other_outcomes_after_restart() {
     assert!(server.backend.started.lock().unwrap().is_empty());
     assert!(
         client
-            .call(Command::Register(request("third", "atlas")))
+            .call(Command::Register(request("third", "alpha")))
             .unwrap_err()
             .contains("request limit")
     );
@@ -895,13 +895,13 @@ fn retirement_archives_before_root_release_and_retries_after_restart() {
     let mut server = Server::start();
     let client = server.client();
     client
-        .call(Command::Submit(request("old", "murph")))
+        .call(Command::Submit(request("old", "maple")))
         .unwrap();
     eventually(|| {
         client.call(Command::Status("old".into())).unwrap().outcome == Some(Outcome::Ready)
     });
     client
-        .call(Command::Submit(request("new", "murph")))
+        .call(Command::Submit(request("new", "maple")))
         .unwrap();
     eventually(|| {
         client.call(Command::Status("new".into())).unwrap().outcome == Some(Outcome::Ready)
@@ -934,7 +934,7 @@ fn retirement_archives_before_root_release_and_retries_after_restart() {
     );
     assert!(
         client
-            .call(Command::Submit(request("new", "murph")))
+            .call(Command::Submit(request("new", "maple")))
             .unwrap_err()
             .contains("retired")
     );
@@ -1057,7 +1057,7 @@ fn retirement_requires_terminal_state_drained_interest_and_no_owned_fence() {
     let server = Server::start();
     let client = server.client();
     client
-        .call(Command::Register(request("a", "atlas")))
+        .call(Command::Register(request("a", "alpha")))
         .unwrap();
     assert!(
         client
@@ -1105,7 +1105,7 @@ fn durable_unprepared_intake_resumes_after_restart_in_held_admission() {
         std::fs::File::open(server.config.state_dir.join("train.json")).unwrap(),
     )
     .unwrap();
-    state.register(request("m", "murph"), false).unwrap();
+    state.register(request("m", "maple"), false).unwrap();
     std::fs::write(
         server.config.state_dir.join("train.json"),
         serde_json::to_vec(&state).unwrap(),
@@ -1114,7 +1114,7 @@ fn durable_unprepared_intake_resumes_after_restart_in_held_admission() {
     server.restart();
     let client = server.client();
     client
-        .call(Command::Register(request("m", "murph")))
+        .call(Command::Register(request("m", "maple")))
         .unwrap();
     assert!(server.backend.started.lock().unwrap().is_empty());
     client.call(Command::Admit("m".into())).unwrap();
@@ -1134,7 +1134,7 @@ fn preparation_deadline_retains_planner_capacity_and_requires_explicit_retry() {
     let client = server.client();
     let joining = client.clone();
     let registration =
-        std::thread::spawn(move || joining.call(Command::Register(request("m", "murph"))));
+        std::thread::spawn(move || joining.call(Command::Register(request("m", "maple"))));
     eventually(|| server.backend.plan_entered.load(Ordering::Relaxed));
     assert!(
         registration
@@ -1160,7 +1160,7 @@ fn preparation_deadline_retains_planner_capacity_and_requires_explicit_retry() {
     server.backend.plan_gate.notify_all();
     eventually(|| client.call(Command::Retry("m".into())).is_ok());
     client
-        .call(Command::Register(request("m", "murph")))
+        .call(Command::Register(request("m", "maple")))
         .unwrap();
     assert!(server.backend.started.lock().unwrap().is_empty());
     client.call(Command::Admit("m".into())).unwrap();
@@ -1181,7 +1181,7 @@ fn discarded_and_partially_retained_plans_remain_retirable_after_restart() {
         let client = server.client();
         let joining = client.clone();
         let registration =
-            std::thread::spawn(move || joining.call(Command::Register(request("m", "murph"))));
+            std::thread::spawn(move || joining.call(Command::Register(request("m", "maple"))));
         eventually(|| server.backend.plan_entered.load(Ordering::Relaxed));
         if reason == "cancelled" {
             client.call(Command::Cancel("m".into())).unwrap();
@@ -1228,7 +1228,7 @@ fn retention_journals_ownership_before_roots_and_remains_held_on_cancellation_or
         let client = server.client();
         let joining = client.clone();
         let registration =
-            std::thread::spawn(move || joining.call(Command::Register(request("m", "murph"))));
+            std::thread::spawn(move || joining.call(Command::Register(request("m", "maple"))));
         eventually(|| server.backend.retain_entered.load(Ordering::Relaxed));
         let state: Train = serde_json::from_reader(
             std::fs::File::open(server.config.state_dir.join("train.json")).unwrap(),
@@ -1287,19 +1287,19 @@ fn disconnected_request_continues_and_late_join_changes_actual_worker_order() {
     let server = Server::start();
     server
         .client()
-        .call(Command::Submit(request("a", "atlas")))
+        .call(Command::Submit(request("a", "alpha")))
         .unwrap();
     eventually(|| server.backend.started.lock().unwrap().as_slice() == ["busy"]);
     let client = server.client();
     // Submitting from another connection attaches to the existing coordinator.
-    client.call(Command::Submit(request("m", "murph"))).unwrap();
+    client.call(Command::Submit(request("m", "maple"))).unwrap();
     *server.backend.released.lock().unwrap() = true;
     server.backend.gate.notify_all();
     eventually(|| {
         client.call(Command::Status("m".into())).unwrap().outcome == Some(Outcome::Ready)
     });
     let started = server.backend.started.lock().unwrap().clone();
-    assert_eq!(&started[..3], ["busy", "shared", "murph"]);
+    assert_eq!(&started[..3], ["busy", "shared", "maple"]);
     assert_eq!(started.iter().filter(|s| *s == "shared").count(), 1);
 }
 
@@ -1316,7 +1316,7 @@ fn standalone_registration_deadline_detaches_and_allows_explicit_reattachment() 
     })).unwrap()).unwrap();
     std::fs::write(
         &request_path,
-        serde_json::to_vec(&request("m", "murph")).unwrap(),
+        serde_json::to_vec(&request("m", "maple")).unwrap(),
     )
     .unwrap();
     let invoke = |seconds: &str| {
@@ -1365,7 +1365,7 @@ fn standalone_registration_deadline_detaches_and_allows_explicit_reattachment() 
         String::from_utf8_lossy(&reattached.stderr)
     );
     let reply: Reply = serde_json::from_slice(&reattached.stdout).unwrap();
-    assert!(reply.outputs.contains_key(&goal("murph")));
+    assert!(reply.outputs.contains_key(&goal("maple")));
     assert!(server.backend.started.lock().unwrap().is_empty());
 }
 
@@ -1380,7 +1380,7 @@ fn standalone_registration_reattachment_rejects_failed_and_cancelled_outcomes() 
         "preparation_dir": directory.join("preparation"), "gc_roots": "/nix/var/nix/gcroots/per-user/operator/fleetix-train"
     })).unwrap()).unwrap();
     for (id, cancelled) in [("cancelled", true), ("failed", false)] {
-        let request = request(id, "murph");
+        let request = request(id, "maple");
         if cancelled {
             server
                 .client()
@@ -1439,7 +1439,7 @@ fn standalone_cli_joins_held_admission_waits_independently_and_reports_cancellat
             .output()
             .unwrap()
     };
-    for (id, target) in [("a", "atlas"), ("m", "murph")] {
+    for (id, target) in [("a", "alpha"), ("m", "maple")] {
         let path = directory.join(format!("{id}.json"));
         std::fs::write(&path, serde_json::to_vec(&request(id, target)).unwrap()).unwrap();
         let result = invoke(&["register", "--request", path.to_str().unwrap()]);
@@ -1474,11 +1474,11 @@ fn standalone_cli_joins_held_admission_waits_independently_and_reports_cancellat
             .success()
     );
     let started = server.backend.started.lock().unwrap().clone();
-    assert_eq!(&started[..3], ["busy", "shared", "murph"]);
+    assert_eq!(&started[..3], ["busy", "shared", "maple"]);
     assert_eq!(started.iter().filter(|s| *s == "shared").count(), 1);
     server
         .client()
-        .call(Command::Register(request("cancelled", "murph")))
+        .call(Command::Register(request("cancelled", "maple")))
         .unwrap();
     assert!(
         invoke(&["cancel", "--attempt", "cancelled"])
@@ -1574,7 +1574,7 @@ fn held_intake_cannot_dispatch_before_live_preparation_and_explicit_admission() 
     let server = Server::start();
     let client = server.client();
     client
-        .call(Command::Register(request("m", "murph")))
+        .call(Command::Register(request("m", "maple")))
         .unwrap();
     assert_eq!(client.call(Command::Inspect).unwrap().running, 0);
     client.call(Command::Admit("m".into())).unwrap();
@@ -1583,7 +1583,7 @@ fn held_intake_cannot_dispatch_before_live_preparation_and_explicit_admission() 
     });
     assert_eq!(
         server.backend.started.lock().unwrap().as_slice(),
-        ["shared", "murph"]
+        ["shared", "maple"]
     );
 }
 
@@ -1796,7 +1796,7 @@ fn batched_dispatch_receipts_are_live_before_workers_and_recover_after_restart()
     server.restart();
     let client = server.client();
     client
-        .call(Command::Submit(request("batch", "atlas")))
+        .call(Command::Submit(request("batch", "alpha")))
         .unwrap();
     eventually(|| {
         let Ok(wal) = std::fs::read_to_string(&wal_path) else {
@@ -1862,7 +1862,7 @@ fn batched_dispatch_receipts_are_live_before_workers_and_recover_after_restart()
     );
     assert_eq!(
         server.backend.started.lock().unwrap().as_slice(),
-        ["busy", "atlas"]
+        ["busy", "alpha"]
     );
 
     // Corruption inside the committed WAL prefix discards the journal and cleans up both files.
@@ -1912,7 +1912,7 @@ fn durable_fence_survives_service_restart_and_rejects_wrong_policy() {
     let mut server = Server::start();
     let client = server.client();
     client
-        .call(Command::Register(request("m", "murph")))
+        .call(Command::Register(request("m", "maple")))
         .unwrap();
     let fence = client.drain("m", Duration::from_secs(1)).unwrap();
     client.call(Command::Admit("m".into())).unwrap();
@@ -1938,9 +1938,9 @@ fn durable_fence_survives_service_restart_and_rejects_wrong_policy() {
 fn bounded_drain_keeps_fence_and_cancellation_removes_only_one_interest() {
     let server = Server::start();
     let client = server.client();
-    client.call(Command::Submit(request("a", "atlas"))).unwrap();
+    client.call(Command::Submit(request("a", "alpha"))).unwrap();
     eventually(|| client.call(Command::Inspect).unwrap().running == 1);
-    client.call(Command::Submit(request("m", "murph"))).unwrap();
+    client.call(Command::Submit(request("m", "maple"))).unwrap();
     assert!(
         client
             .drain("a", Duration::ZERO)
@@ -1972,7 +1972,7 @@ fn bounded_drain_keeps_fence_and_cancellation_removes_only_one_interest() {
             .lock()
             .unwrap()
             .iter()
-            .any(|s| s == "murph")
+            .any(|s| s == "maple")
     );
 }
 
@@ -2034,7 +2034,7 @@ fn bounded_wait_detaches_without_cancelling_held_work() {
     let server = Server::start();
     let client = server.client();
     client
-        .call(Command::Register(request("m", "murph")))
+        .call(Command::Register(request("m", "maple")))
         .unwrap();
     let stop = AtomicBool::new(false);
     let error = client
@@ -2155,7 +2155,7 @@ fn unrepresentable_drain_duration_fails_without_fencing() {
     let server = Server::start();
     let client = server.client();
     client
-        .call(Command::Register(request("a", "atlas")))
+        .call(Command::Register(request("a", "alpha")))
         .unwrap();
     let error = client.drain("a", Duration::MAX).unwrap_err();
     assert!(error.contains("invalid drain wait duration"), "{error}");
@@ -2266,7 +2266,7 @@ fn foreign_journal_is_discarded_with_its_history_and_roots() {
     let mut server = Server::start();
     server.shutdown();
     let mut foreign = Train::new("other-policy".into(), server.config.aging_seconds);
-    foreign.register(request("legacy", "atlas"), false).unwrap();
+    foreign.register(request("legacy", "alpha"), false).unwrap();
     foreign.fence("legacy", unix_now(), 3600).unwrap();
     std::fs::write(
         server.config.state_dir.join("train.json"),
@@ -2292,7 +2292,7 @@ fn foreign_journal_is_discarded_with_its_history_and_roots() {
     assert!(client.call(Command::Inspect).unwrap().fence.is_none());
     assert!(client.call(Command::Status("legacy".into())).is_err());
     client
-        .call(Command::Register(request("fresh", "murph")))
+        .call(Command::Register(request("fresh", "maple")))
         .unwrap();
 }
 
@@ -2302,7 +2302,7 @@ fn startup_drops_an_expired_fence_and_resumes_dispatch() {
     server.shutdown();
     let path = server.config.state_dir.join("train.json");
     let mut state: Train = serde_json::from_reader(std::fs::File::open(&path).unwrap()).unwrap();
-    let request = request("m", "murph");
+    let request = request("m", "maple");
     let graph = server.backend.plan(&request).unwrap();
     state.submit(request, graph, 0).unwrap();
     // Its owner died before releasing it; the deadline is already behind us.
@@ -2321,7 +2321,7 @@ fn retire_drops_its_archive_after_release_and_unknown_attempt_is_ok() {
     let server = Server::start();
     let client = server.client();
     client
-        .call(Command::Submit(request("old", "murph")))
+        .call(Command::Submit(request("old", "maple")))
         .unwrap();
     eventually(|| {
         client.call(Command::Status("old".into())).unwrap().outcome == Some(Outcome::Ready)
@@ -2470,14 +2470,14 @@ fn auto_cancel_superseded_cancels_orphaned_worker_without_poisoning_and_complete
     };
     eventually(|| client.call(Command::Inspect).is_ok());
 
-    let mut old = request("old", "atlas");
+    let mut old = request("old", "alpha");
     old.roots = BTreeSet::from([goal("old-drv")]);
     client.call(Command::Submit(old)).unwrap();
     eventually(|| backend.started.lock().unwrap().as_slice() == ["old-drv"]);
 
     // Submitting a newer activation for the same target supersedes `old` and
     // cancels its orphaned running worker so `new-drv` runs immediately.
-    let mut newer = request("new", "atlas");
+    let mut newer = request("new", "alpha");
     newer.roots = BTreeSet::from([goal("new-drv")]);
     client.call(Command::Submit(newer)).unwrap();
 
@@ -2493,7 +2493,7 @@ fn auto_cancel_superseded_cancels_orphaned_worker_without_poisoning_and_complete
     // The cancelled node was returned to Pending, never poisoned as Failed:
     // a fresh request wanting `old-drv` succeeds once unblocked.
     backend.block_goals.lock().unwrap().remove("old-drv");
-    let mut fresh = request("fresh", "murph");
+    let mut fresh = request("fresh", "maple");
     fresh.roots = BTreeSet::from([goal("old-drv")]);
     client.call(Command::Submit(fresh)).unwrap();
     eventually(|| {
@@ -2523,7 +2523,7 @@ fn heal_command_reaps_abandoned_held_and_expired_terminal_requests() {
 
     // Register a held request that is never admitted.
     client
-        .call(Command::Register(request("abandoned", "murph")))
+        .call(Command::Register(request("abandoned", "maple")))
         .unwrap();
     // Backdate updated_at in journal by restarting with an aged timestamp.
     server.shutdown();
@@ -2608,7 +2608,7 @@ fn coordinator_worker_deadline_and_clean_shutdown_cancel_hung_workers() {
     eventually(|| client.call(Command::Inspect).is_ok());
 
     // 1. Worker deadline terminates hung dispatch cleanly and fails request.
-    let mut hung = request("hung-req", "atlas");
+    let mut hung = request("hung-req", "alpha");
     hung.roots = BTreeSet::from([goal("hung")]);
     client.call(Command::Submit(hung)).unwrap();
     eventually(|| {
@@ -2647,7 +2647,7 @@ fn coordinator_worker_deadline_and_clean_shutdown_cancel_hung_workers() {
     };
     eventually(|| shutdown_client.call(Command::Inspect).is_ok());
 
-    let mut stopping = request("stop-req", "murph");
+    let mut stopping = request("stop-req", "maple");
     stopping.roots = BTreeSet::from([goal("shutdown-hung")]);
     shutdown_client.call(Command::Submit(stopping)).unwrap();
     eventually(|| {
@@ -2684,14 +2684,14 @@ fn timed_out_planner_does_not_starve_unrelated_registrations() {
     let client = server.client();
 
     let joining = client.clone();
-    let hung = std::thread::spawn(move || joining.call(Command::Register(request("m", "murph"))));
+    let hung = std::thread::spawn(move || joining.call(Command::Register(request("m", "maple"))));
     eventually(|| server.backend.plan_entered.load(Ordering::Relaxed));
     assert!(hung.join().unwrap().unwrap_err().contains("deadline"));
 
-    // While murph's timed-out planner is still draining, an unrelated request
-    // for atlas still plans and registers cleanly instead of wedging forever.
+    // While maple's timed-out planner is still draining, an unrelated request
+    // for alpha still plans and registers cleanly instead of wedging forever.
     client
-        .call(Command::Register(request("a", "atlas")))
+        .call(Command::Register(request("a", "alpha")))
         .unwrap();
     assert_eq!(
         client.call(Command::Status("a".into())).unwrap().outcome,

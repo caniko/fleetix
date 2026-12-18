@@ -11,8 +11,8 @@ fn at(seconds: u32) -> DateTime<Utc> {
 
 fn hosts() -> BTreeMap<String, HostRole> {
     BTreeMap::from([
-        ("atlas".into(), HostRole::Primary),
-        ("nomad".into(), HostRole::Adjacent),
+        ("alpha".into(), HostRole::Primary),
+        ("north".into(), HostRole::Adjacent),
     ])
 }
 
@@ -47,7 +47,7 @@ fn request(key: &str) -> PlacementRequest {
     PlacementRequest {
         idempotency_key: key.into(),
         holder: format!("holder-{key}"),
-        prefer: vec!["nomad".into(), "atlas".into()],
+        prefer: vec!["north".into(), "alpha".into()],
         required_bytes: 5 * GIB,
         ..PlacementRequest::default()
     }
@@ -139,16 +139,16 @@ fn running(claim: &ComputeClaim, name: &str) -> HeartbeatRequest {
 #[test]
 fn dropped_response_and_restart_do_not_duplicate_a_live_remote_unit() {
     let mut tracker = ComputeTracker::new(hosts(), "first");
-    tracker.record_sample(sample("atlas", 0, 0), at(0)).unwrap();
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    tracker.record_sample(sample("alpha", 0, 0), at(0)).unwrap();
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
     let req = request("remote");
     let granted = grant(&mut tracker, req.clone(), "claim", 0);
-    assert_eq!(granted.host, "nomad");
+    assert_eq!(granted.host, "north");
     assert_eq!(grant(&mut tracker, req.clone(), "ignored", 1), granted);
     tracker
         .heartbeat(
             "claim",
-            running(&granted, "canix-adjacent-live"),
+            running(&granted, "fleet-adjacent-live"),
             OWNER,
             at(2),
         )
@@ -158,20 +158,20 @@ fn dropped_response_and_restart_do_not_duplicate_a_live_remote_unit() {
         ComputeTracker::from_persisted(hosts(), "second", tracker.persisted_state(), at(93))
             .unwrap();
     let snapshot = tracker.snapshot(at(93));
-    assert_eq!(snapshot.hosts["nomad"].state, HostAvailability::Unknown);
-    assert_eq!(snapshot.hosts["atlas"].state, HostAvailability::Unknown);
+    assert_eq!(snapshot.hosts["north"].state, HostAvailability::Unknown);
+    assert_eq!(snapshot.hosts["alpha"].state, HostAvailability::Unknown);
     assert_eq!(
-        snapshot.hosts["nomad"].active_claims[0].phase,
+        snapshot.hosts["north"].active_claims[0].phase,
         ClaimPhase::Reconciling
     );
 
     tracker
-        .record_sample(sample("atlas", 1, 94), at(94))
+        .record_sample(sample("alpha", 1, 94), at(94))
         .unwrap();
-    let mut live = sample("nomad", 1, 94);
+    let mut live = sample("north", 1, 94);
     live.active_workloads.push(ObservedWorkload {
         kind: "adjacentRun".into(),
-        name: "canix-adjacent-live".into(),
+        name: "fleet-adjacent-live".into(),
         project: None,
         memory_current_bytes: None,
     });
@@ -180,7 +180,7 @@ fn dropped_response_and_restart_do_not_duplicate_a_live_remote_unit() {
         tracker.try_claim(req, "must-not-fallback", OWNER, at(94)),
         Err(ComputeError::ClaimReconciling)
     ));
-    let other = only("nomad", "other");
+    let other = only("north", "other");
     assert_eq!(
         tracker
             .try_claim(other.clone(), "blocked", OWNER, at(94))
@@ -188,37 +188,37 @@ fn dropped_response_and_restart_do_not_duplicate_a_live_remote_unit() {
         ClaimOutcome::Unavailable
     );
     assert_eq!(
-        tracker.snapshot(at(94)).hosts["nomad"].state,
+        tracker.snapshot(at(94)).hosts["north"].state,
         HostAvailability::Busy
     );
 
     tracker
-        .record_sample(sample("nomad", 2, 95), at(95))
+        .record_sample(sample("north", 2, 95), at(95))
         .unwrap();
-    let view = &tracker.snapshot(at(95)).hosts["nomad"];
+    let view = &tracker.snapshot(at(95)).hosts["north"];
     assert_eq!(view.active_claims, []);
     assert_eq!(view.state, HostAvailability::Free);
     assert!(grant(&mut tracker, other, "next", 95).generation > granted.generation);
 }
 
 #[test]
-fn atlas_keeps_start_debit_until_a_newer_sample_and_honors_host_override() {
-    let mut tracker = ComputeTracker::new(hosts(), "atlas");
-    let mut atlas = sample("atlas", 0, 0);
-    atlas.usable_headroom_bytes = Some(8 * GIB);
-    atlas.local_slots = Some(1);
-    atlas.occupied_slots = Some(0);
-    tracker.record_sample(atlas.clone(), at(0)).unwrap();
-    let mut first = only("atlas", "first");
+fn alpha_keeps_start_debit_until_a_newer_sample_and_honors_host_override() {
+    let mut tracker = ComputeTracker::new(hosts(), "alpha");
+    let mut alpha = sample("alpha", 0, 0);
+    alpha.usable_headroom_bytes = Some(8 * GIB);
+    alpha.local_slots = Some(1);
+    alpha.occupied_slots = Some(0);
+    tracker.record_sample(alpha.clone(), at(0)).unwrap();
+    let mut first = only("alpha", "first");
     first.required_bytes = 24 * GIB;
-    first.host_required_bytes.insert("atlas".into(), 5 * GIB);
+    first.host_required_bytes.insert("alpha".into(), 5 * GIB);
     let claim = grant(&mut tracker, first, "first", 0);
     assert_eq!(claim.reserved_bytes, 5 * GIB);
     assert!(!claim.exclusive);
-    let view = &tracker.snapshot(at(0)).hosts["atlas"];
+    let view = &tracker.snapshot(at(0)).hosts["alpha"];
     assert_eq!(view.pending_start_reserved_bytes, 5 * GIB);
     assert_eq!(view.remaining_headroom_bytes, Some(3 * GIB));
-    let second = only("atlas", "second");
+    let second = only("alpha", "second");
     assert_eq!(tracker.is_eligible_for_request(&second, OWNER, at(0)), None);
     assert_eq!(
         tracker
@@ -227,11 +227,11 @@ fn atlas_keeps_start_debit_until_a_newer_sample_and_honors_host_override() {
         ClaimOutcome::Unavailable
     );
 
-    atlas.sequence = 1;
-    atlas.observed_at = at(1);
-    atlas.usable_headroom_bytes = Some(6 * GIB);
-    atlas.committed_bytes = Some(5 * GIB);
-    tracker.record_sample(atlas.clone(), at(1)).unwrap();
+    alpha.sequence = 1;
+    alpha.observed_at = at(1);
+    alpha.usable_headroom_bytes = Some(6 * GIB);
+    alpha.committed_bytes = Some(5 * GIB);
+    tracker.record_sample(alpha.clone(), at(1)).unwrap();
     assert_eq!(tracker.is_eligible_for_request(&second, OWNER, at(1)), None);
     assert_eq!(
         tracker
@@ -240,7 +240,7 @@ fn atlas_keeps_start_debit_until_a_newer_sample_and_honors_host_override() {
             .started_at,
         Some(at(1))
     );
-    let view = &tracker.snapshot(at(1)).hosts["atlas"];
+    let view = &tracker.snapshot(at(1)).hosts["alpha"];
     assert_eq!(view.pending_start_reserved_bytes, 5 * GIB);
     assert_eq!(view.remaining_headroom_bytes, Some(GIB));
     assert_eq!(view.reasons, ["no local slots available"]);
@@ -248,39 +248,39 @@ fn atlas_keeps_start_debit_until_a_newer_sample_and_honors_host_override() {
     // Even after a newer sample arrives, a Running claim without an observed
     // AMC workload (or a non-AMC fallback unit) keeps its debit until AMC
     // telemetry confirms accounting.
-    atlas.sequence = 2;
-    atlas.observed_at = at(2);
-    tracker.record_sample(atlas.clone(), at(2)).unwrap();
-    let view = &tracker.snapshot(at(2)).hosts["atlas"];
+    alpha.sequence = 2;
+    alpha.observed_at = at(2);
+    tracker.record_sample(alpha.clone(), at(2)).unwrap();
+    let view = &tracker.snapshot(at(2)).hosts["alpha"];
     assert_eq!(view.pending_start_reserved_bytes, 5 * GIB);
     assert_eq!(view.remaining_headroom_bytes, Some(GIB));
 
     // A non-AMC fallback workload does not retire the debit either.
-    atlas.sequence = 3;
-    atlas.observed_at = at(3);
-    atlas.active_workloads.push(ObservedWorkload {
+    alpha.sequence = 3;
+    alpha.observed_at = at(3);
+    alpha.active_workloads.push(ObservedWorkload {
         kind: "compute".into(),
         name: "amc-build".into(),
         project: None,
         memory_current_bytes: None,
     });
-    tracker.record_sample(atlas.clone(), at(3)).unwrap();
+    tracker.record_sample(alpha.clone(), at(3)).unwrap();
     assert_eq!(
-        tracker.snapshot(at(3)).hosts["atlas"].pending_start_reserved_bytes,
+        tracker.snapshot(at(3)).hosts["alpha"].pending_start_reserved_bytes,
         5 * GIB
     );
 
     // Once a fresh AMC sample observes the running AMC unit, AMC's own headroom
     // accounts for it and the Hub debit retires cleanly.
-    atlas.sequence = 4;
-    atlas.observed_at = at(4);
-    atlas.active_workloads = vec![ObservedWorkload {
+    alpha.sequence = 4;
+    alpha.observed_at = at(4);
+    alpha.active_workloads = vec![ObservedWorkload {
         kind: "amc".into(),
         name: "amc-build".into(),
         project: None,
         memory_current_bytes: None,
     }];
-    tracker.record_sample(atlas, at(4)).unwrap();
+    tracker.record_sample(alpha, at(4)).unwrap();
     assert_eq!(
         tracker
             .heartbeat("first", running(&claim, "amc-build"), OWNER, at(5))
@@ -288,28 +288,28 @@ fn atlas_keeps_start_debit_until_a_newer_sample_and_honors_host_override() {
             .started_at,
         Some(at(1))
     );
-    let view = &tracker.snapshot(at(5)).hosts["atlas"];
+    let view = &tracker.snapshot(at(5)).hosts["alpha"];
     assert_eq!(view.pending_start_reserved_bytes, 0);
     assert_eq!(view.remaining_headroom_bytes, Some(6 * GIB));
     assert_eq!(view.state, HostAvailability::Free);
-    assert_eq!(grant(&mut tracker, second, "second", 5).host, "atlas");
+    assert_eq!(grant(&mut tracker, second, "second", 5).host, "alpha");
 }
 
 #[test]
-fn nominal_request_cannot_bypass_reported_nomad_project_ceiling() {
-    let mut tracker = ComputeTracker::new(hosts(), "nomad");
-    let mut req = only("nomad", "project");
+fn nominal_request_cannot_bypass_reported_north_project_ceiling() {
+    let mut tracker = ComputeTracker::new(hosts(), "north");
+    let mut req = only("north", "project");
     req.project = Some("phemus".into());
     req.kind = ClaimKind::AdjacentRun;
-    let mut nominal = sample("nomad", 0, 0);
+    let mut nominal = sample("north", 0, 0);
     nominal.usable_headroom_bytes = Some(23 * GIB);
     tracker.record_sample(nominal, at(0)).unwrap();
     assert_eq!(tracker.is_eligible_for_request(&req, OWNER, at(0)), None);
-    let mut unconfigured = sample("nomad", 1, 1);
+    let mut unconfigured = sample("north", 1, 1);
     unconfigured.projects.clear();
     tracker.record_sample(unconfigured, at(1)).unwrap();
     assert_eq!(tracker.is_eligible_for_request(&req, OWNER, at(1)), None);
-    let mut ready = sample("nomad", 2, 2);
+    let mut ready = sample("north", 2, 2);
     ready.memory_full_avg10 = ready.max_memory_full_psi;
     tracker.record_sample(ready, at(2)).unwrap();
     let mut missing = req.clone();
@@ -317,7 +317,7 @@ fn nominal_request_cannot_bypass_reported_nomad_project_ceiling() {
     let mut oversized = req.clone();
     oversized
         .host_required_bytes
-        .insert("nomad".into(), 24 * GIB + 1);
+        .insert("north".into(), 24 * GIB + 1);
     let snap = tracker.snapshot(at(2));
     for rejected in [&missing, &oversized] {
         assert_eq!(snap.eligible_host_for(rejected), None);
@@ -326,14 +326,14 @@ fn nominal_request_cannot_bypass_reported_nomad_project_ceiling() {
             None
         );
     }
-    assert_eq!(snap.eligible_host_for(&req).as_deref(), Some("nomad"));
+    assert_eq!(snap.eligible_host_for(&req).as_deref(), Some("north"));
     let claim = grant(&mut tracker, req, "project", 2);
     assert_eq!(claim.reserved_bytes, 24 * GIB);
     assert!(claim.exclusive);
 }
 
 #[test]
-fn nomad_detach_or_power_uncertainty_falls_back_except_during_reconciliation() {
+fn north_detach_or_power_uncertainty_falls_back_except_during_reconciliation() {
     for (attached, ac_power) in [
         (Some(false), Some(true)),
         (Some(true), Some(false)),
@@ -341,19 +341,19 @@ fn nomad_detach_or_power_uncertainty_falls_back_except_during_reconciliation() {
         (None, Some(true)),
     ] {
         let mut tracker = ComputeTracker::new(hosts(), "fallback");
-        tracker.record_sample(sample("atlas", 0, 0), at(0)).unwrap();
-        tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+        tracker.record_sample(sample("alpha", 0, 0), at(0)).unwrap();
+        tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
         let req = request("started");
         let claim = grant(&mut tracker, req.clone(), "started", 0);
         tracker
             .heartbeat("started", running(&claim, "remote"), OWNER, at(1))
             .unwrap();
-        let mut detached = sample("nomad", 1, 2);
+        let mut detached = sample("north", 1, 2);
         detached.attached = attached;
         detached.ac_power = ac_power;
         tracker.record_sample(detached, at(2)).unwrap();
         assert_eq!(
-            tracker.snapshot(at(2)).hosts["nomad"].state,
+            tracker.snapshot(at(2)).hosts["north"].state,
             HostAvailability::Detached
         );
         let other = request("waiter");
@@ -361,7 +361,7 @@ fn nomad_detach_or_power_uncertainty_falls_back_except_during_reconciliation() {
             .enqueue_waiter(other.clone(), OWNER, at(20), at(2))
             .unwrap();
         assert_eq!(tracker.head_ready_waiter(at(2)).unwrap().request, other);
-        assert_eq!(grant(&mut tracker, other, "fallback", 2).host, "atlas");
+        assert_eq!(grant(&mut tracker, other, "fallback", 2).host, "alpha");
         assert_eq!(
             tracker
                 .release(
@@ -386,51 +386,51 @@ fn nomad_detach_or_power_uncertainty_falls_back_except_during_reconciliation() {
 }
 
 #[test]
-fn nomad_needs_known_headroom_pressure_and_an_empty_workload_inventory() {
+fn north_needs_known_headroom_pressure_and_an_empty_workload_inventory() {
     let mut tracker = ComputeTracker::new(hosts(), "unknown");
-    let mut nomad = sample("nomad", 0, 0);
-    nomad.usable_headroom_bytes = None;
-    tracker.record_sample(nomad, at(0)).unwrap();
+    let mut north = sample("north", 0, 0);
+    north.usable_headroom_bytes = None;
+    tracker.record_sample(north, at(0)).unwrap();
     let snap = tracker.snapshot(at(0));
-    assert_eq!(snap.hosts["nomad"].state, HostAvailability::Unknown);
-    assert_eq!(snap.hosts["nomad"].remaining_headroom_bytes, None);
-    let mut nomad = sample("nomad", 1, 1);
-    nomad.max_memory_full_psi = None;
-    tracker.record_sample(nomad, at(1)).unwrap();
+    assert_eq!(snap.hosts["north"].state, HostAvailability::Unknown);
+    assert_eq!(snap.hosts["north"].remaining_headroom_bytes, None);
+    let mut north = sample("north", 1, 1);
+    north.max_memory_full_psi = None;
+    tracker.record_sample(north, at(1)).unwrap();
     assert_eq!(
-        tracker.snapshot(at(1)).hosts["nomad"].state,
+        tracker.snapshot(at(1)).hosts["north"].state,
         HostAvailability::Unknown
     );
-    let mut nomad = sample("nomad", 2, 2);
-    nomad.memory_full_avg10 = Some(2.0);
-    tracker.record_sample(nomad, at(2)).unwrap();
+    let mut north = sample("north", 2, 2);
+    north.memory_full_avg10 = Some(2.0);
+    tracker.record_sample(north, at(2)).unwrap();
     assert_eq!(
-        tracker.snapshot(at(2)).hosts["nomad"].state,
+        tracker.snapshot(at(2)).hosts["north"].state,
         HostAvailability::Saturated
     );
-    let mut nomad = sample("nomad", 3, 3);
-    nomad.active_workloads.push(ObservedWorkload {
+    let mut north = sample("north", 3, 3);
+    north.active_workloads.push(ObservedWorkload {
         kind: "nixOffload".into(),
         name: "nix-offload.service".into(),
         project: None,
         memory_current_bytes: Some(GIB),
     });
-    tracker.record_sample(nomad, at(3)).unwrap();
+    tracker.record_sample(north, at(3)).unwrap();
     assert_eq!(
-        tracker.snapshot(at(3)).hosts["nomad"].state,
+        tracker.snapshot(at(3)).hosts["north"].state,
         HostAvailability::Busy
     );
     assert_eq!(
         tracker.is_eligible_for_request(&request("blocked"), OWNER, at(3)),
         None
     );
-    let mut nomad = sample("nomad", 4, 4);
-    nomad.workload_inventory_complete = false;
-    tracker.record_sample(nomad, at(4)).unwrap();
+    let mut north = sample("north", 4, 4);
+    north.workload_inventory_complete = false;
+    tracker.record_sample(north, at(4)).unwrap();
     let snap = tracker.snapshot(at(4));
-    assert_eq!(snap.hosts["nomad"].state, HostAvailability::Unknown);
+    assert_eq!(snap.hosts["north"].state, HostAvailability::Unknown);
     assert_eq!(
-        snap.hosts["nomad"].reasons,
+        snap.hosts["north"].reasons,
         ["workload inventory incomplete"]
     );
     assert_eq!(snap.eligible_host_for(&request("blocked")), None);
@@ -439,9 +439,9 @@ fn nomad_needs_known_headroom_pressure_and_an_empty_workload_inventory() {
 #[test]
 fn fifo_is_per_eligible_host_and_renewal_keeps_position_and_bound() {
     let mut tracker = ComputeTracker::with_max_waiters(hosts(), "queue", 2);
-    let first = only("nomad", "first");
-    let second = only("nomad", "second");
-    let third = only("nomad", "third");
+    let first = only("north", "first");
+    let second = only("north", "second");
+    let third = only("north", "third");
     tracker
         .enqueue_waiter(first.clone(), OWNER, at(5), at(0))
         .unwrap();
@@ -456,13 +456,13 @@ fn fifo_is_per_eligible_host_and_renewal_keeps_position_and_bound() {
         .enqueue_waiter(first.clone(), OWNER, at(25), at(2))
         .unwrap();
 
-    tracker.record_sample(sample("atlas", 0, 5), at(5)).unwrap();
+    tracker.record_sample(sample("alpha", 0, 5), at(5)).unwrap();
     assert!(tracker.head_ready_waiter(at(5)).is_none());
     assert_eq!(
-        grant(&mut tracker, only("atlas", "separate"), "separate", 5).host,
-        "atlas"
+        grant(&mut tracker, only("alpha", "separate"), "separate", 5).host,
+        "alpha"
     );
-    tracker.record_sample(sample("nomad", 0, 6), at(6)).unwrap();
+    tracker.record_sample(sample("north", 0, 6), at(6)).unwrap();
     let head = tracker.head_ready_waiter(at(6)).unwrap();
     assert_eq!(head.request, first);
     assert_eq!(head.enqueued_at, at(0));
@@ -499,28 +499,28 @@ fn fifo_is_per_eligible_host_and_renewal_keeps_position_and_bound() {
 }
 
 #[test]
-fn an_older_nomad_ticket_cannot_change_targets_and_skip_atlas_fifo() {
+fn an_older_north_ticket_cannot_change_targets_and_skip_alpha_fifo() {
     let mut tracker = ComputeTracker::new(hosts(), "fifo");
-    let nomad = only("nomad", "first");
-    let atlas = only("atlas", "second");
+    let north = only("north", "first");
+    let alpha = only("alpha", "second");
     tracker
-        .enqueue_waiter(nomad.clone(), OWNER, at(20), at(0))
+        .enqueue_waiter(north.clone(), OWNER, at(20), at(0))
         .unwrap();
     tracker
-        .enqueue_waiter(atlas.clone(), OTHER, at(20), at(1))
+        .enqueue_waiter(alpha.clone(), OTHER, at(20), at(1))
         .unwrap();
-    tracker.record_sample(sample("atlas", 0, 2), at(2)).unwrap();
+    tracker.record_sample(sample("alpha", 0, 2), at(2)).unwrap();
     assert_eq!(
-        tracker.enqueue_waiter(nomad.clone(), OTHER, at(30), at(2)),
+        tracker.enqueue_waiter(north.clone(), OTHER, at(30), at(2)),
         Err(ComputeError::RequestMismatch)
     );
     assert_eq!(
-        tracker.try_claim(nomad.clone(), "wrong-owner", OTHER, at(2)),
+        tracker.try_claim(north.clone(), "wrong-owner", OTHER, at(2)),
         Err(ComputeError::RequestMismatch)
     );
-    assert_eq!(tracker.is_eligible_for_request(&atlas, OWNER, at(2)), None);
-    let mut changed = nomad;
-    changed.allow_hosts.clone_from(&atlas.allow_hosts);
+    assert_eq!(tracker.is_eligible_for_request(&alpha, OWNER, at(2)), None);
+    let mut changed = north;
+    changed.allow_hosts.clone_from(&alpha.allow_hosts);
     assert_eq!(
         tracker.enqueue_waiter(changed.clone(), OWNER, at(30), at(2)),
         Err(ComputeError::RequestMismatch)
@@ -530,15 +530,15 @@ fn an_older_nomad_ticket_cannot_change_targets_and_skip_atlas_fifo() {
         Err(ComputeError::RequestMismatch)
     );
     let head = tracker.head_ready_waiter(at(2)).unwrap();
-    assert_eq!(head.request, atlas);
+    assert_eq!(head.request, alpha);
     assert_eq!(head.owner_principal, OTHER);
 }
 
 #[test]
-fn uncertain_pending_release_blocks_atlas_until_authoritative_inventory() {
+fn uncertain_pending_release_blocks_alpha_until_authoritative_inventory() {
     let mut tracker = ComputeTracker::new(hosts(), "release");
-    tracker.record_sample(sample("atlas", 0, 0), at(0)).unwrap();
-    let pending = grant(&mut tracker, only("atlas", "launch"), "launch", 0);
+    tracker.record_sample(sample("alpha", 0, 0), at(0)).unwrap();
+    let pending = grant(&mut tracker, only("alpha", "launch"), "launch", 0);
     let release: ReleaseRequest = serde_json::from_value(json!({
         "holder": pending.holder, "unitConfirmedStopped": false
     }))
@@ -548,19 +548,19 @@ fn uncertain_pending_release_blocks_atlas_until_authoritative_inventory() {
         tracker.release(&pending.id, release, OWNER, at(1)),
         Ok(ReleaseOutcome::Reconciling)
     );
-    let req = only("atlas", "next");
-    let mut unknown = sample("atlas", 1, 2);
+    let req = only("alpha", "next");
+    let mut unknown = sample("alpha", 1, 2);
     unknown.workload_inventory_complete = false;
     tracker.record_sample(unknown, at(2)).unwrap();
     let snap = tracker.snapshot(at(2));
-    assert_eq!(snap.hosts["atlas"].state, HostAvailability::Busy);
-    assert_eq!(snap.hosts["atlas"].reasons, ["host has reconciling claim"]);
+    assert_eq!(snap.hosts["alpha"].state, HostAvailability::Busy);
+    assert_eq!(snap.hosts["alpha"].reasons, ["host has reconciling claim"]);
     assert_eq!(snap.eligible_host_for(&req), None);
     assert_eq!(
         tracker.try_claim(req.clone(), "blocked", OWNER, at(2)),
         Ok(ClaimOutcome::Unavailable)
     );
-    tracker.record_sample(sample("atlas", 2, 3), at(3)).unwrap();
+    tracker.record_sample(sample("alpha", 2, 3), at(3)).unwrap();
     let next = grant(&mut tracker, req, "next", 3);
     assert_eq!(
         tracker.release(
@@ -578,47 +578,47 @@ fn uncertain_pending_release_blocks_atlas_until_authoritative_inventory() {
 }
 
 #[test]
-fn atlas_budget_and_contract_limit_match_snapshot_placement() {
+fn alpha_budget_and_contract_limit_match_snapshot_placement() {
     let mut tracker = ComputeTracker::new(hosts(), "limits");
-    let mut atlas = sample("atlas", 0, 0);
-    atlas.usable_budget_bytes = Some(16 * GIB);
-    atlas.contract_memory_max_bytes = Some(12 * GIB);
-    tracker.record_sample(atlas, at(0)).unwrap();
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
-    let mut req = request("too-large-for-atlas");
+    let mut alpha = sample("alpha", 0, 0);
+    alpha.usable_budget_bytes = Some(16 * GIB);
+    alpha.contract_memory_max_bytes = Some(12 * GIB);
+    tracker.record_sample(alpha, at(0)).unwrap();
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
+    let mut req = request("too-large-for-alpha");
     req.prefer.reverse();
     req.required_bytes = 12 * GIB + 1;
     let snap = tracker.snapshot(at(0));
     assert_eq!(
-        snap.hosts["atlas"].contract_memory_max_bytes,
+        snap.hosts["alpha"].contract_memory_max_bytes,
         Some(12 * GIB)
     );
-    assert_eq!(snap.hosts["atlas"].remaining_headroom_bytes, Some(16 * GIB));
-    assert_eq!(snap.eligible_host_for(&req).as_deref(), Some("nomad"));
+    assert_eq!(snap.hosts["alpha"].remaining_headroom_bytes, Some(16 * GIB));
+    assert_eq!(snap.eligible_host_for(&req).as_deref(), Some("north"));
     assert_eq!(
         snap.eligible_host_for(&req),
         tracker.is_eligible_for_request(&req, OWNER, at(0))
     );
-    req.allow_hosts = Some(vec!["atlas".into()]);
+    req.allow_hosts = Some(vec!["alpha".into()]);
     assert_eq!(snap.eligible_host_for(&req), None);
     assert_eq!(
         tracker.try_claim(req, "over-contract", OWNER, at(0)),
         Ok(ClaimOutcome::Unavailable)
     );
 
-    let mut first = only("atlas", "first");
-    first.host_required_bytes.insert("atlas".into(), 8 * GIB);
+    let mut first = only("alpha", "first");
+    first.host_required_bytes.insert("alpha".into(), 8 * GIB);
     grant(&mut tracker, first, "first", 0);
-    let mut second = only("atlas", "second");
+    let mut second = only("alpha", "second");
     second.required_bytes = 8 * GIB + 1;
     assert_eq!(tracker.snapshot(at(0)).eligible_host_for(&second), None);
     assert_eq!(tracker.is_eligible_for_request(&second, OWNER, at(0)), None);
     second.required_bytes = 8 * GIB;
     grant(&mut tracker, second, "second", 0);
     let snap = tracker.snapshot(at(0));
-    assert_eq!(snap.hosts["atlas"].remaining_headroom_bytes, Some(0));
-    assert_eq!(snap.hosts["atlas"].state, HostAvailability::Saturated);
-    assert_eq!(snap.eligible_host_for(&only("atlas", "blocked")), None);
+    assert_eq!(snap.hosts["alpha"].remaining_headroom_bytes, Some(0));
+    assert_eq!(snap.hosts["alpha"].state, HostAvailability::Saturated);
+    assert_eq!(snap.eligible_host_for(&only("alpha", "blocked")), None);
 }
 
 #[test]
@@ -633,10 +633,10 @@ fn staging_on_a_restored_clone_keeps_custom_wait_limit_and_original_state() {
     )
     .unwrap();
     restored
-        .record_sample(sample("atlas", 0, 0), at(0))
+        .record_sample(sample("alpha", 0, 0), at(0))
         .unwrap();
     let mut staged = restored.clone();
-    staged.record_sample(sample("atlas", 1, 1), at(1)).unwrap();
+    staged.record_sample(sample("alpha", 1, 1), at(1)).unwrap();
     staged
         .enqueue_waiter(request("first"), OWNER, at(20), at(1))
         .unwrap();
@@ -647,11 +647,11 @@ fn staging_on_a_restored_clone_keeps_custom_wait_limit_and_original_state() {
     assert_eq!(restored.revision(), 1);
     assert_eq!(restored.snapshot(at(1)).waiter_count, 0);
     assert_eq!(
-        restored.snapshot(at(1)).hosts["atlas"].observed_at,
+        restored.snapshot(at(1)).hosts["alpha"].observed_at,
         Some(at(0))
     );
     assert_eq!(
-        staged.persisted_state().host_watermarks["atlas"].last_sequence,
+        staged.persisted_state().host_watermarks["alpha"].last_sequence,
         1
     );
 }
@@ -659,30 +659,30 @@ fn staging_on_a_restored_clone_keeps_custom_wait_limit_and_original_state() {
 #[test]
 fn reboot_fences_active_claim_and_old_boot_replay_is_rejected() {
     let mut tracker = ComputeTracker::new(hosts(), "boots");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
     assert_eq!(
-        tracker.record_sample(sample("nomad", 0, 1), at(1)),
+        tracker.record_sample(sample("north", 0, 1), at(1)),
         Err(ComputeError::StaleSequence)
     );
-    tracker.record_sample(sample("nomad", 3, 1), at(1)).unwrap();
+    tracker.record_sample(sample("north", 3, 1), at(1)).unwrap();
     assert_eq!(
-        tracker.record_sample(sample("nomad", 2, 2), at(2)),
+        tracker.record_sample(sample("north", 2, 2), at(2)),
         Err(ComputeError::StaleSequence)
     );
     let old = grant(&mut tracker, request("old"), "old", 2);
-    let mut reboot = sample("nomad", 0, 2);
+    let mut reboot = sample("north", 0, 2);
     reboot.boot_id = "next-boot".into();
     reboot.workload_inventory_complete = false;
     tracker.record_sample(reboot, at(2)).unwrap();
     assert_eq!(
-        tracker.record_sample(sample("nomad", 99, 4), at(4)),
+        tracker.record_sample(sample("north", 99, 4), at(4)),
         Err(ComputeError::StaleBoot)
     );
     assert_eq!(
         tracker.heartbeat("old", running(&old, "never"), OWNER, at(4)),
         Err(ComputeError::UnknownClaim)
     );
-    let mut verified = sample("nomad", 1, 4);
+    let mut verified = sample("north", 1, 4);
     verified.boot_id = "next-boot".into();
     tracker.record_sample(verified, at(4)).unwrap();
     let new = grant(&mut tracker, request("new"), "new", 4);
@@ -693,19 +693,19 @@ fn reboot_fences_active_claim_and_old_boot_replay_is_rejected() {
 #[test]
 fn watermarks_reject_old_boots_and_sequences_after_restart_without_restoring_samples() {
     let mut tracker = ComputeTracker::new(hosts(), "old");
-    tracker.record_sample(sample("nomad", 1, 9), at(9)).unwrap();
-    let mut current = sample("nomad", 2, 10);
+    tracker.record_sample(sample("north", 1, 9), at(9)).unwrap();
+    let mut current = sample("north", 2, 10);
     current.boot_id = "current-boot".into();
     tracker.record_sample(current.clone(), at(10)).unwrap();
     let claim = grant(&mut tracker, request("current"), "current", 10);
     let persisted = tracker.persisted_state();
-    let watermark = &persisted.host_watermarks["nomad"];
+    let watermark = &persisted.host_watermarks["north"];
     assert_eq!(watermark.boot_id, "current-boot");
     assert_eq!(watermark.last_sequence, 2);
     assert_eq!(watermark.last_observed_at, at(10));
     assert_eq!(
         watermark.retired_boots,
-        BTreeSet::from(["nomad-boot".into()])
+        BTreeSet::from(["north-boot".into()])
     );
     let mut tracker =
         ComputeTracker::from_persisted(hosts(), "fresh", persisted.clone(), at(11)).unwrap();
@@ -714,8 +714,8 @@ fn watermarks_reject_old_boots_and_sequences_after_restart_without_restoring_sam
         tracker.record_sample(current.clone(), at(11)),
         Err(ComputeError::StaleSequence)
     );
-    for (boot, seconds) in [("unknown-older-boot", 8), ("nomad-boot", 11)] {
-        let mut delayed = sample("nomad", 99, seconds);
+    for (boot, seconds) in [("unknown-older-boot", 8), ("north-boot", 11)] {
+        let mut delayed = sample("north", 99, seconds);
         delayed.boot_id = boot.into();
         assert_eq!(
             tracker.record_sample(delayed, at(11)),
@@ -723,7 +723,7 @@ fn watermarks_reject_old_boots_and_sequences_after_restart_without_restoring_sam
         );
     }
     assert_eq!(
-        tracker.snapshot(at(11)).hosts["nomad"].state,
+        tracker.snapshot(at(11)).hosts["north"].state,
         HostAvailability::Unknown
     );
     current.sequence += 1;
@@ -731,7 +731,7 @@ fn watermarks_reject_old_boots_and_sequences_after_restart_without_restoring_sam
     tracker.record_sample(current, at(12)).unwrap();
     assert_eq!(tracker.persisted_state().claims, [claim]);
     assert_eq!(
-        tracker.snapshot(at(12)).hosts["nomad"].state,
+        tracker.snapshot(at(12)).hosts["north"].state,
         HostAvailability::Busy
     );
 }
@@ -739,7 +739,7 @@ fn watermarks_reject_old_boots_and_sequences_after_restart_without_restoring_sam
 #[test]
 fn deadlines_are_exact_and_time_only_changes_bump_revision_once() {
     let mut tracker = ComputeTracker::new(hosts(), "deadlines");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
     let mut req = request("lease");
     req.ttl_secs = 1;
     let claim = grant(&mut tracker, req, "lease", 0);
@@ -759,13 +759,13 @@ fn deadlines_are_exact_and_time_only_changes_bump_revision_once() {
     let revision = tracker.snapshot(at(29)).revision;
     assert!(!tracker.advance(at(29)));
     assert_eq!(
-        tracker.snapshot(at(30)).hosts["nomad"].state,
+        tracker.snapshot(at(30)).hosts["north"].state,
         HostAvailability::Busy
     );
     assert!(tracker.advance(at(30)));
-    let snapshot = tracker.snapshot_with_preference(at(30), &["nomad", "atlas"]);
+    let snapshot = tracker.snapshot_with_preference(at(30), &["north", "alpha"]);
     assert_eq!(snapshot.revision, revision + 1);
-    assert!(snapshot.hosts["nomad"].stale);
+    assert!(snapshot.hosts["north"].stale);
     assert_eq!(snapshot.recommended_host, None);
     assert_eq!(tracker.next_deadline(), None);
     assert!(!tracker.advance(at(30)));
@@ -774,7 +774,7 @@ fn deadlines_are_exact_and_time_only_changes_bump_revision_once() {
 #[test]
 fn stale_or_pre_reconciliation_samples_cannot_clear_a_claim() {
     let mut tracker = ComputeTracker::new(hosts(), "evidence");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
     let mut req = request("unknown-unit");
     req.ttl_secs = 15;
     let claim = grant(&mut tracker, req, "lease", 0);
@@ -786,17 +786,17 @@ fn stale_or_pre_reconciliation_samples_cannot_clear_a_claim() {
         Err(ComputeError::ClaimFenced)
     );
     tracker
-        .record_sample(sample("nomad", 1, 15), at(15))
+        .record_sample(sample("north", 1, 15), at(15))
         .unwrap();
     assert_eq!(
-        tracker.snapshot(at(15)).hosts["nomad"].state,
+        tracker.snapshot(at(15)).hosts["north"].state,
         HostAvailability::Busy
     );
-    let mut expired = sample("nomad", 2, 16);
+    let mut expired = sample("north", 2, 16);
     expired.ttl_secs = 1;
     tracker.record_sample(expired, at(17)).unwrap();
     assert_eq!(tracker.persisted_state().claims.len(), 1);
-    let mut with_workload = sample("nomad", 3, 18);
+    let mut with_workload = sample("north", 3, 18);
     with_workload.active_workloads.push(ObservedWorkload {
         kind: "nixOffload".into(),
         name: "unknown-unit.service".into(),
@@ -806,7 +806,7 @@ fn stale_or_pre_reconciliation_samples_cannot_clear_a_claim() {
     tracker.record_sample(with_workload, at(18)).unwrap();
     assert_eq!(tracker.persisted_state().claims.len(), 1);
     tracker
-        .record_sample(sample("nomad", 4, 19), at(19))
+        .record_sample(sample("north", 4, 19), at(19))
         .unwrap();
     assert_eq!(tracker.persisted_state().claims, []);
 }
@@ -814,7 +814,7 @@ fn stale_or_pre_reconciliation_samples_cannot_clear_a_claim() {
 #[test]
 fn claim_actions_require_the_principal_not_the_public_holder_label() {
     let mut tracker = ComputeTracker::new(hosts(), "ownership");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
     let req = request("lease");
     assert!(matches!(
         tracker.try_claim(req.clone(), "lease", " ", at(0)),
@@ -835,7 +835,7 @@ fn claim_actions_require_the_principal_not_the_public_holder_label() {
         tracker
             .is_eligible_for_request(&req, OWNER, at(1))
             .as_deref(),
-        Some("nomad")
+        Some("north")
     );
     assert_eq!(
         tracker.heartbeat("lease", running(&claim, "unit"), OTHER, at(1)),
@@ -890,7 +890,7 @@ fn claim_actions_require_the_principal_not_the_public_holder_label() {
         tracker.release("lease", release, OWNER, at(3)).unwrap(),
         ReleaseOutcome::Released
     );
-    let pending = grant(&mut tracker, only("nomad", "pending"), "pending", 4);
+    let pending = grant(&mut tracker, only("north", "pending"), "pending", 4);
     assert_eq!(pending.stage, ClaimStage::PendingStart);
     assert_eq!(
         tracker
@@ -912,8 +912,8 @@ fn claim_actions_require_the_principal_not_the_public_holder_label() {
 #[test]
 fn omitted_workload_inventory_complete_defaults_false_and_cannot_clear_reconciling() {
     let mut tracker = ComputeTracker::new(hosts(), "legacy-inv");
-    tracker.record_sample(sample("atlas", 0, 0), at(0)).unwrap();
-    let claim = grant(&mut tracker, only("atlas", "work"), "work", 0);
+    tracker.record_sample(sample("alpha", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("alpha", "work"), "work", 0);
     assert_eq!(
         tracker
             .release(
@@ -929,7 +929,7 @@ fn omitted_workload_inventory_complete_defaults_false_and_cannot_clear_reconcili
             .unwrap(),
         ReleaseOutcome::Reconciling
     );
-    let mut legacy = serde_json::to_value(sample("atlas", 1, 2)).unwrap();
+    let mut legacy = serde_json::to_value(sample("alpha", 1, 2)).unwrap();
     legacy
         .as_object_mut()
         .unwrap()
@@ -938,11 +938,11 @@ fn omitted_workload_inventory_complete_defaults_false_and_cannot_clear_reconcili
     assert!(!decoded.workload_inventory_complete);
     tracker.record_sample(decoded, at(2)).unwrap();
     assert_eq!(
-        tracker.snapshot(at(2)).hosts["atlas"].active_claims.len(),
+        tracker.snapshot(at(2)).hosts["alpha"].active_claims.len(),
         1
     );
     assert_eq!(
-        tracker.snapshot(at(2)).hosts["atlas"].state,
+        tracker.snapshot(at(2)).hosts["alpha"].state,
         HostAvailability::Busy
     );
 }
@@ -970,12 +970,12 @@ fn wire_defaults_round_trip_and_schema_versions_fail_closed() {
     assert_eq!(req.ttl_secs, 90);
     check(&req);
     let mut tracker = ComputeTracker::new(hosts(), "wire");
-    let mut sample = sample("nomad", 0, 0);
+    let mut sample = sample("north", 0, 0);
     assert!(sample.workload_inventory_complete);
     assert_eq!(sample.contract_memory_max_bytes, None);
     check(&sample);
     tracker.record_sample(sample.clone(), at(0)).unwrap();
-    req.prefer = vec!["nomad".into(), "atlas".into()];
+    req.prefer = vec!["north".into(), "alpha".into()];
     let claim = grant(&mut tracker, req.clone(), "id", 0);
     check(&claim);
     let mut old_claim = serde_json::to_value(&claim).unwrap();
@@ -1002,18 +1002,18 @@ fn wire_defaults_round_trip_and_schema_versions_fail_closed() {
     check(&snap);
     let snap_json = serde_json::to_value(snap).unwrap();
     assert_eq!(
-        snap_json["hosts"]["nomad"]["activeClaims"][0]["stage"],
+        snap_json["hosts"]["north"]["activeClaims"][0]["stage"],
         "pendingStart"
     );
     assert_eq!(
-        snap_json["hosts"]["nomad"]["activeClaims"][0]["kind"],
+        snap_json["hosts"]["north"]["activeClaims"][0]["kind"],
         "adjacentRun"
     );
     assert_eq!(
         snap_json["generatedAt"],
         at(0).to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
     );
-    assert!(snap_json["hosts"]["atlas"]["remainingHeadroomBytes"].is_null());
+    assert!(snap_json["hosts"]["alpha"]["remainingHeadroomBytes"].is_null());
     sample.schema_version = 2;
     assert_eq!(
         tracker.record_sample(sample, at(0)),
@@ -1041,8 +1041,8 @@ fn wire_defaults_round_trip_and_schema_versions_fail_closed() {
 #[test]
 fn invalid_samples_do_not_replace_valid_telemetry() {
     let mut tracker = ComputeTracker::new(hosts(), "validate");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
-    let valid = sample("nomad", 1, 1);
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
+    let valid = sample("north", 1, 1);
     for invalid in [
         HostTelemetrySample {
             boot_id: " ".into(),
@@ -1094,31 +1094,31 @@ fn invalid_samples_do_not_replace_valid_telemetry() {
 fn evaluation_candidate_rejects_detached_stale_busy_and_ac_unknown() {
     use evaluation::{EvaluationCandidateError as Error, candidate};
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
-    let mut snap = tracker.snapshot_with_preference(at(0), &["nomad"]);
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
+    let mut snap = tracker.snapshot_with_preference(at(0), &["north"]);
     assert_eq!(
-        candidate(&snap, "atlas", at(0), 32 * GIB),
-        Ok(("nomad", 32 * GIB))
+        candidate(&snap, "alpha", at(0), 32 * GIB),
+        Ok(("north", 32 * GIB))
     );
-    let view = snap.hosts.get_mut("nomad").unwrap();
+    let view = snap.hosts.get_mut("north").unwrap();
     view.attached = Some(false);
-    assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Attachment));
-    snap.hosts.get_mut("nomad").unwrap().attached = Some(true);
-    snap.hosts.get_mut("nomad").unwrap().ac_power = None;
-    assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Power));
-    snap.hosts.get_mut("nomad").unwrap().ac_power = Some(true);
-    snap.hosts.get_mut("nomad").unwrap().stale = true;
-    assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Stale));
-    snap.hosts.get_mut("nomad").unwrap().stale = false;
-    assert_eq!(candidate(&snap, "atlas", at(30), 0), Err(Error::Expired));
+    assert_eq!(candidate(&snap, "alpha", at(0), 0), Err(Error::Attachment));
+    snap.hosts.get_mut("north").unwrap().attached = Some(true);
+    snap.hosts.get_mut("north").unwrap().ac_power = None;
+    assert_eq!(candidate(&snap, "alpha", at(0), 0), Err(Error::Power));
+    snap.hosts.get_mut("north").unwrap().ac_power = Some(true);
+    snap.hosts.get_mut("north").unwrap().stale = true;
+    assert_eq!(candidate(&snap, "alpha", at(0), 0), Err(Error::Stale));
+    snap.hosts.get_mut("north").unwrap().stale = false;
+    assert_eq!(candidate(&snap, "alpha", at(30), 0), Err(Error::Expired));
     for observed in [None, Some(at(1))] {
-        snap.hosts.get_mut("nomad").unwrap().observed_at = observed;
-        assert_eq!(candidate(&snap, "atlas", at(0), 0), Err(Error::Stale));
+        snap.hosts.get_mut("north").unwrap().observed_at = observed;
+        assert_eq!(candidate(&snap, "alpha", at(0), 0), Err(Error::Stale));
     }
-    snap.hosts.get_mut("nomad").unwrap().observed_at = Some(at(0));
-    snap.hosts.get_mut("nomad").unwrap().state = HostAvailability::Busy;
+    snap.hosts.get_mut("north").unwrap().observed_at = Some(at(0));
+    snap.hosts.get_mut("north").unwrap().state = HostAvailability::Busy;
     assert_eq!(
-        candidate(&snap, "atlas", at(0), 0),
+        candidate(&snap, "alpha", at(0), 0),
         Err(Error::State(HostAvailability::Busy))
     );
 }
@@ -1127,25 +1127,25 @@ fn evaluation_candidate_rejects_detached_stale_busy_and_ac_unknown() {
 fn evaluation_candidate_checks_headroom_and_primary_unknowns() {
     use evaluation::{EvaluationCandidateError as Error, candidate};
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
-    let mut primary = sample("atlas", 0, 0);
+    let mut primary = sample("alpha", 0, 0);
     primary.attached = None;
     primary.ac_power = None;
     tracker.record_sample(primary, at(0)).unwrap();
-    let mut snap = tracker.snapshot_with_preference(at(0), &["atlas"]);
+    let mut snap = tracker.snapshot_with_preference(at(0), &["alpha"]);
     assert_eq!(
         candidate(&snap, "other", at(0), 32 * GIB),
-        Ok(("atlas", 32 * GIB))
+        Ok(("alpha", 32 * GIB))
     );
     assert!(matches!(
         candidate(&snap, "other", at(0), 32 * GIB + 1),
         Err(Error::InsufficientHeadroom { .. })
     ));
     assert_eq!(
-        candidate(&snap, "atlas", at(0), 0),
+        candidate(&snap, "alpha", at(0), 0),
         Err(Error::LocalRecommendation)
     );
     snap.hosts
-        .get_mut("atlas")
+        .get_mut("alpha")
         .unwrap()
         .remaining_headroom_bytes = None;
     assert_eq!(
@@ -1163,17 +1163,17 @@ fn evaluation_candidate_checks_headroom_and_primary_unknowns() {
 fn post_claim_credit_preserves_other_reservations_and_primary_cap() {
     use evaluation::post_claim_headroom_bytes;
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
-    let mut primary = sample("atlas", 0, 0);
+    let mut primary = sample("alpha", 0, 0);
     primary.usable_budget_bytes = Some(20 * GIB);
     tracker.record_sample(primary, at(0)).unwrap();
-    let first = grant(&mut tracker, only("atlas", "first"), "first", 0);
-    let second = grant(&mut tracker, only("atlas", "second"), "second", 0);
+    let first = grant(&mut tracker, only("alpha", "first"), "first", 0);
+    let second = grant(&mut tracker, only("alpha", "second"), "second", 0);
     let snap = tracker.snapshot(at(0));
-    let view = &snap.hosts["atlas"];
+    let view = &snap.hosts["alpha"];
     assert_eq!(post_claim_headroom_bytes(view, &first), Ok(15 * GIB));
     for shared in [&first, &second] {
         assert_eq!(
-            evaluation::qualify_claim(&snap, shared, "atlas", at(0), GIB, 0, u64::MAX),
+            evaluation::qualify_claim(&snap, shared, "alpha", at(0), GIB, 0, u64::MAX),
             Err(evaluation::EvaluationCandidateError::SharedClaim)
         );
     }
@@ -1201,13 +1201,13 @@ fn post_claim_credit_preserves_other_reservations_and_primary_cap() {
 fn post_claim_running_and_missing_headroom() {
     use evaluation::post_claim_headroom_bytes;
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
-    tracker.record_sample(sample("atlas", 0, 0), at(0)).unwrap();
-    let claim = grant(&mut tracker, only("atlas", "first"), "first", 0);
+    tracker.record_sample(sample("alpha", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("alpha", "first"), "first", 0);
     let running = tracker
         .heartbeat("first", running(&claim, "unit"), OWNER, at(1))
         .unwrap();
     let snap = tracker.snapshot(at(1));
-    let mut view = snap.hosts["atlas"].clone();
+    let mut view = snap.hosts["alpha"].clone();
     assert_eq!(post_claim_headroom_bytes(&view, &running), Ok(27 * GIB));
     view.usable_headroom_bytes = None;
     assert_eq!(post_claim_headroom_bytes(&view, &running), Ok(27 * GIB));
@@ -1226,13 +1226,13 @@ fn exclusive_claim_does_not_mask_new_admission_failures() {
     use evaluation::{EvaluationCandidateError as Error, qualify_claim};
 
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
-    let claim = grant(&mut tracker, only("nomad", "check"), "check", 0);
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("north", "check"), "check", 0);
     let qualify = |snapshot: &ComputeAvailabilitySnapshot| {
         qualify_claim(
             snapshot,
             &claim,
-            "nomad",
+            "north",
             snapshot.generated_at,
             GIB,
             0,
@@ -1244,17 +1244,17 @@ fn exclusive_claim_does_not_mask_new_admission_failures() {
         (2, None, Some(1.0), Unknown),
         (3, Some(0.1), None, Unknown),
     ] {
-        let mut next = sample("nomad", u64::from(time), time);
+        let mut next = sample("north", u64::from(time), time);
         next.memory_full_avg10 = psi;
         next.max_memory_full_psi = limit;
         tracker.record_sample(next, at(time)).unwrap();
         let mut snapshot = tracker.snapshot(at(time));
-        assert_eq!(snapshot.hosts["nomad"].state, state);
+        assert_eq!(snapshot.hosts["north"].state, state);
         assert_eq!(qualify(&snapshot), Err(Error::State(state)));
-        snapshot.hosts.get_mut("nomad").unwrap().state = Busy;
+        snapshot.hosts.get_mut("north").unwrap().state = Busy;
         assert_eq!(qualify(&snapshot), Err(Error::State(state)));
     }
-    let mut denied = sample("nomad", 4, 4);
+    let mut denied = sample("north", 4, 4);
     denied.amc_admissible = Some(false);
     tracker.record_sample(denied, at(4)).unwrap();
     assert_eq!(
@@ -1262,7 +1262,7 @@ fn exclusive_claim_does_not_mask_new_admission_failures() {
         Err(Error::State(Saturated))
     );
 
-    let mut recovered = sample("nomad", 5, 5);
+    let mut recovered = sample("north", 5, 5);
     recovered.memory_full_avg10 = recovered.max_memory_full_psi;
     recovered.usable_headroom_bytes = Some(claim.reserved_bytes);
     tracker.record_sample(recovered, at(5)).unwrap();
@@ -1272,9 +1272,9 @@ fn exclusive_claim_does_not_mask_new_admission_failures() {
 #[test]
 fn pending_adjacent_evaluation_rejects_work_started_after_grant() {
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
-    let claim = grant(&mut tracker, only("nomad", "first"), "first", 0);
-    let mut busy = sample("nomad", 1, 1);
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("north", "first"), "first", 0);
+    let mut busy = sample("north", 1, 1);
     busy.active_workloads.push(ObservedWorkload {
         kind: "amc".into(),
         name: "other.service".into(),
@@ -1286,7 +1286,7 @@ fn pending_adjacent_evaluation_rejects_work_started_after_grant() {
         evaluation::qualify_claim(
             &tracker.snapshot(at(1)),
             &claim,
-            "nomad",
+            "north",
             at(1),
             GIB,
             0,
@@ -1300,40 +1300,40 @@ fn pending_adjacent_evaluation_rejects_work_started_after_grant() {
 fn qualify_claim_rejects_boot_expiry_and_small_cap() {
     use evaluation::{EvaluationCandidateError as Error, memory_cap, qualify_claim};
     let mut tracker = ComputeTracker::new(hosts(), "evaluation");
-    tracker.record_sample(sample("nomad", 0, 0), at(0)).unwrap();
-    let claim = grant(&mut tracker, only("nomad", "first"), "first", 0);
+    tracker.record_sample(sample("north", 0, 0), at(0)).unwrap();
+    let claim = grant(&mut tracker, only("north", "first"), "first", 0);
     let mut snap = tracker.snapshot(at(0));
     assert_eq!(
-        qualify_claim(&snap, &claim, "nomad", at(0), 28 * GIB, 0, u64::MAX),
+        qualify_claim(&snap, &claim, "north", at(0), 28 * GIB, 0, u64::MAX),
         Ok(32 * GIB)
     );
     assert!(matches!(
-        qualify_claim(&snap, &claim, "nomad", at(0), 30 * GIB, 0, u64::MAX),
+        qualify_claim(&snap, &claim, "north", at(0), 30 * GIB, 0, u64::MAX),
         Err(Error::InsufficientHeadroom { .. })
     ));
     assert_eq!(
-        qualify_claim(&snap, &claim, "atlas", at(0), 0, 0, 1),
+        qualify_claim(&snap, &claim, "alpha", at(0), 0, 0, 1),
         Err(Error::ClaimHost)
     );
-    snap.hosts.get_mut("nomad").unwrap().boot_id = Some("wrong".into());
+    snap.hosts.get_mut("north").unwrap().boot_id = Some("wrong".into());
     assert_eq!(
-        qualify_claim(&snap, &claim, "nomad", at(0), 0, 0, 1),
+        qualify_claim(&snap, &claim, "north", at(0), 0, 0, 1),
         Err(Error::BootMismatch)
     );
-    snap.hosts.get_mut("nomad").unwrap().boot_id = Some(claim.host_boot_id.clone());
-    snap.hosts.get_mut("nomad").unwrap().expires_at = None;
+    snap.hosts.get_mut("north").unwrap().boot_id = Some(claim.host_boot_id.clone());
+    snap.hosts.get_mut("north").unwrap().expires_at = None;
     assert_eq!(
-        qualify_claim(&snap, &claim, "nomad", at(0), 0, 0, 1),
+        qualify_claim(&snap, &claim, "north", at(0), 0, 0, 1),
         Err(Error::Expired)
     );
-    snap.hosts.get_mut("nomad").unwrap().expires_at = Some(at(100));
+    snap.hosts.get_mut("north").unwrap().expires_at = Some(at(100));
     assert_eq!(
-        qualify_claim(&snap, &claim, "nomad", claim.expires_at, 0, 0, 1),
+        qualify_claim(&snap, &claim, "north", claim.expires_at, 0, 0, 1),
         Err(Error::ClaimInactive)
     );
-    snap.hosts.get_mut("nomad").unwrap().active_claims.clear();
+    snap.hosts.get_mut("north").unwrap().active_claims.clear();
     assert_eq!(
-        qualify_claim(&snap, &claim, "nomad", at(0), 0, 0, 1),
+        qualify_claim(&snap, &claim, "north", at(0), 0, 0, 1),
         Err(Error::ClaimMissing)
     );
     assert_eq!(memory_cap(0, 1, 2), Ok(0));

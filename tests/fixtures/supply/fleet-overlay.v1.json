@@ -1,8 +1,8 @@
 {
   "contract": "fleetix.supply-facts.v1",
-  "vocabulary": "canix.supply-overlay.v1",
+  "vocabulary": "fleet.supply-overlay.v1",
   "producer": {
-    "name": "canix",
+    "name": "fleet",
     "version": "0.1.0"
   },
   "observedAt": "2026-10-26T06:05:00Z",
@@ -16,7 +16,7 @@
       }
     },
     {
-      "id": "orchestrator:canix-converge/workspace",
+      "id": "orchestrator:fleet-converge/workspace",
       "kind": "orchestrator",
       "attrs": {
         "generatorRevision": "432cde792b74e5fdce8ed6e71b555e535f2b83b5"
@@ -24,8 +24,8 @@
       "blockers": [
         {
           "code": "generator-pin-skew",
-          "reason": "canix-converge pins simit 432cde7 while simit-updater/fleet pins 5f6078c.",
-          "owner": "canix"
+          "reason": "fleet-converge pins simit 432cde7 while simit-updater/fleet pins 5f6078c.",
+          "owner": "fleet"
         }
       ]
     },
@@ -80,7 +80,7 @@
     },
     {
       "from": "repo:github.com/example/flake-config",
-      "to": "orchestrator:canix-converge/workspace",
+      "to": "orchestrator:fleet-converge/workspace",
       "kind": "enrolledIn",
       "attrs": {
         "enabled": true,
@@ -96,9 +96,9 @@
         "ciTarget": "actions/github"
       },
       "path": "converge",
-      "via": "canix workspace converge",
+      "via": "fleet workspace converge",
       "lands": true,
-      "orchestrator": "canix-converge",
+      "orchestrator": "fleet-converge",
       "status": "implemented",
       "reason": "Converge opens, qualifies and merges a primary-CI pull request."
     }

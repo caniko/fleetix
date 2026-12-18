@@ -1063,7 +1063,7 @@ mod tests {
         fs::DirBuilder::new().mode(0o700).create(&bin).unwrap();
         Policy {
             version: 1,
-            host: "atlas".into(),
+            host: "alpha".into(),
             state_dir: state,
             lock_path: root.join("switch.lock"),
             containers: Containers {
@@ -1829,7 +1829,7 @@ mod activation_precheck_tests {
         );
         let policy = Policy {
             version: 1,
-            host: "atlas".into(),
+            host: "alpha".into(),
             state_dir: state,
             lock_path: root.path().join("switch.lock"),
             containers: Containers {

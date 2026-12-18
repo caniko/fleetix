@@ -26,13 +26,13 @@ impatient first.
 - Typed results, typed errors. Libraries return typed results; frontends own
   parsing and presentation.
 - Independent of any one fleet. Fleetix takes explicit topology, source, state,
-  tool, and policy inputs instead of assuming Canix's paths, users,
+  tool, and policy inputs instead of assuming specific paths, users,
   repositories, or fleet names.
 - Publish as a product, not as source distribution. Public Rust libraries are
   published to crates.io by Simit CI and consumed as versioned Cargo
   dependencies; flake inputs serve Nix modules and packaging. A consumer must
   never reuse a library by invoking another product's CLI.
-- One generic engine. canix-toolbelt builds architecture conventions on
+- One generic engine. Toolbelt builds architecture conventions on
   Fleetix, and specialist engines (Nix management, secrets, Crossbow, Harbor)
   keep their ownership rather than being absorbed.
 - MCP authorization is explicit. `Server::new` denies every invocation until the
@@ -55,12 +55,10 @@ addresses — over stdio instead of parsing Pkl files.
 
 ## Non-goals
 
-Fleetix is not Canix, does not carry production fleet data, and is not a mandate
-to absorb every neighbouring crate. General whole-host deployment execution
-remains an extraction target: publication, target transfer, live resource
-admission, and activation stay caller-owned until their deployment slices are
-extracted. It does not promise zero-downtime or host-HA through service
-surfaces.
+Fleetix does not carry production fleet data or manage host-specific policy.
+The optional NixOS backend coordinates builds, transfers, activation and
+reconciliation. Consumers own resource admission and cache publication.
+Service surfaces do not promise zero downtime or host failover.
 
 ## Direction
 
@@ -72,7 +70,7 @@ hosts gained free-form tags and a `worker` device type for headless compute.
 
 ## Place in the fleet
 
-Canix pins Fleetix as a flake input and reads topology through its MCP tools;
-`canix-toolbelt` builds its conventions on Fleetix; the `fleet` superproject
+Consumers can pin Fleetix as a flake input and read topology through its MCP tools.
+Toolbelt builds its conventions on Fleetix; the `fleet` superproject
 qualifies Fleetix revisions with the other components; and downstream products
 such as harbor-cad consume its GPU route helpers.
