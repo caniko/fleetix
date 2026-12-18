@@ -203,7 +203,7 @@ pub fn remote_store_url(target: &str, daemon: &str) -> String {
     for byte in daemon.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                url.push(char::from(byte))
+                url.push(char::from(byte));
             }
             _ => write!(url, "%{byte:02X}").expect("writing to String cannot fail"),
         }

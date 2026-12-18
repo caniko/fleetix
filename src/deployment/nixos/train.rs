@@ -1,4 +1,6 @@
 //! Stable dependency waves for batched activation. The caller supplies routing policy.
+/// Only independent clients can activate in parallel. A provider must wait for
+/// its dependents even if it is not classified as a server.
 pub fn activation_waves<G>(
     mut groups: Vec<G>,
     local: &str,
@@ -24,7 +26,14 @@ pub fn activation_waves<G>(
             .unwrap_or(0);
         let group = groups.remove(i);
         let name = host(&group);
-        if name == local || is_server(name) || serial.iter().any(|d| provides(name, host(d))) {
+        if name == local
+            || is_server(name)
+            || clients
+                .iter()
+                .chain(&serial)
+                .any(|d| provides(name, host(d)))
+            || clients.iter().any(|d| provides(host(d), name))
+        {
             serial.push(group);
         } else {
             clients.push(group);

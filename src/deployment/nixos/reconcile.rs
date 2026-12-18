@@ -57,6 +57,7 @@ pub fn decide(
     let candidate = current_system == candidate;
     match (force, candidate) {
         (None | Some(Outcome::Activated), true) => Decision::Settle(Outcome::Activated),
+        (Some(Outcome::ActivatedDegraded), true) => Decision::Settle(Outcome::ActivatedDegraded),
         (Some(outcome @ (Outcome::Retryable | Outcome::Failed)), false) => {
             Decision::Settle(outcome)
         }

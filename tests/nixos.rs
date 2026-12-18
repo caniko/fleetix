@@ -4,6 +4,7 @@ use fleetix::deployment::nixos::{
     attempt::LeaseState,
     checkpoint::{self, CheckpointExpectation, CheckpointRead},
     reconcile::{Decision, Outcome, TargetObservation, decide},
+    train::activation_waves,
     transfer_candidate_verified,
 };
 
@@ -45,7 +46,7 @@ fn rollback_evidence_is_not_recaptured_over_another_attempt() {
         "v1",
         &expected,
         true,
-        || Ok(stored.into()),
+        Ok(stored.into()),
         || panic!("recaptured"),
         |_| panic!("overwritten"),
     );
@@ -98,4 +99,38 @@ fn stale_preparation_must_be_verified_again_after_copy() {
             .to_string()
             .contains("incomplete on server")
     );
+}
+
+#[test]
+fn degraded_settlement_requires_the_observed_candidate() {
+    let settle = |system: &str| {
+        decide(
+            "candidate",
+            Some("previous"),
+            &TargetObservation::Inactive {
+                current_system: system.into(),
+            },
+            Some(Outcome::ActivatedDegraded),
+        )
+    };
+    assert!(matches!(
+        settle("candidate"),
+        Decision::Settle(Outcome::ActivatedDegraded)
+    ));
+    assert!(matches!(settle("previous"), Decision::RetainUnknown));
+}
+
+#[test]
+fn client_gateways_wait_for_their_dependents_in_either_input_order() {
+    for hosts in [["gateway", "client"], ["client", "gateway"]] {
+        let (parallel, serial) = activation_waves(
+            hosts.to_vec(),
+            "driver",
+            |name| *name,
+            |_| false,
+            |provider, dependent| provider == "gateway" && dependent == "client",
+        );
+        assert_eq!(parallel, ["client"]);
+        assert_eq!(serial, ["gateway"]);
+    }
 }

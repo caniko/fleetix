@@ -187,11 +187,11 @@ pub fn resolve(
     schema: &str,
     expected: &CheckpointExpectation<'_>,
     allow_fresh: bool,
-    read: impl FnOnce() -> Result<String, CheckpointRead>,
+    read: Result<String, CheckpointRead>,
     capture: impl FnOnce() -> Result<(Option<String>, Option<String>), String>,
     store: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(ActivationCheckpoint, Freshness), CheckpointRead> {
-    match read() {
+    match read {
         Ok(text) => match read_checkpoint_text(schema, &text, expected) {
             CheckpointRead::Valid(checkpoint) => Ok((checkpoint, Freshness::Reused)),
             other => Err(other),
