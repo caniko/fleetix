@@ -268,19 +268,19 @@ in rec {
       builtins.seq (validatedDnsProviders topology) (
         mapAttrs (_id: map (entry: entry.host))
         (lib.groupBy (entry: entry.id) (builtins.concatMap (host: let
-          zone = domains.zoneForHost {
-            inherit topology;
-            inherit (host) fqdn;
-          };
-        in
-          if zone == null
-          then []
-          else
-            map (id: {
-              inherit id;
-              host = host // {families = host.families or defaultIpFamilies;};
-            }) (zoneProviderIds (dnsZone topology zone)))
-        (topology.domains.dynamicHosts or [])))
+            zone = domains.zoneForHost {
+              inherit topology;
+              inherit (host) fqdn;
+            };
+          in
+            if zone == null
+            then []
+            else
+              map (id: {
+                inherit id;
+                host = host // {families = host.families or defaultIpFamilies;};
+              }) (zoneProviderIds (dnsZone topology zone)))
+          (topology.domains.dynamicHosts or [])))
       );
 
     dynamicHostAddressExcludes = {
@@ -614,54 +614,55 @@ in rec {
     hostsShareLink = hostsShareLinkImpl;
 
     normalize = {topology}: let
-      baseLinks = builtins.mapAttrs (linkName: link: let
-        hostsOnLink = hostsOnLinkImpl topology linkName;
-        serverNames =
-          builtins.filter
-          (name: (topology.hosts.${name}.links.${linkName} or {}).role or "" == "server")
-          hostsOnLink;
-        serverName =
-          if builtins.length serverNames == 1
-          then builtins.head serverNames
-          else null;
-        clientNames =
-          if serverName == null
-          then []
-          else builtins.filter (name: name != serverName) hostsOnLink;
-      in
-        link
-        // {
-          cidr = link.subnet or null;
-          serverAddress =
+      baseLinks =
+        builtins.mapAttrs (linkName: link: let
+          hostsOnLink = hostsOnLinkImpl topology linkName;
+          serverNames =
+            builtins.filter
+            (name: (topology.hosts.${name}.links.${linkName} or {}).role or "" == "server")
+            hostsOnLink;
+          serverName =
+            if builtins.length serverNames == 1
+            then builtins.head serverNames
+            else null;
+          clientNames =
             if serverName == null
-            then null
-            else topology.hosts.${serverName}.links.${linkName}.address;
-          peers =
-            builtins.map (name: let
-              binding = topology.hosts.${name}.links.${linkName};
-            in {
-              inherit name;
-              publicKey = binding.publicKey or "";
-              allowedIPs = ["${binding.address}/${toString (addressPrefix binding.address)}"];
-            })
-            clientNames
-            ++ builtins.map (name: let
-              binding = link.devices.${name};
-            in
-              # The sidecar never runs the Rust validator, so guard the WireGuard essentials here.
-              if (binding.role or "client") != "client" || !(builtins.isString (binding.publicKey or null)) || builtins.match "[[:space:]]*" binding.publicKey != null || topology.hosts ? ${name}
-              then throw "fleetix links: device '${name}' on link '${linkName}' must be a client with a publicKey and a name no host uses"
-              else {
-                inherit name;
-                inherit (binding) publicKey;
-                allowedIPs = ["${binding.address}/${toString (addressPrefix binding.address)}"];
-              }) (
+            then []
+            else builtins.filter (name: name != serverName) hostsOnLink;
+        in
+          link
+          // {
+            cidr = link.subnet or null;
+            serverAddress =
               if serverName == null
-              then []
-              else builtins.attrNames (link.devices or {})
-            );
-        })
-      (topology.links or {});
+              then null
+              else topology.hosts.${serverName}.links.${linkName}.address;
+            peers =
+              builtins.map (name: let
+                binding = topology.hosts.${name}.links.${linkName};
+              in {
+                inherit name;
+                publicKey = binding.publicKey or "";
+                allowedIPs = ["${binding.address}/${toString (addressPrefix binding.address)}"];
+              })
+              clientNames
+              ++ builtins.map (name: let
+                binding = link.devices.${name};
+              in
+                # The sidecar never runs the Rust validator, so guard the WireGuard essentials here.
+                if (binding.role or "client") != "client" || !(builtins.isString (binding.publicKey or null)) || builtins.match "[[:space:]]*" binding.publicKey != null || topology.hosts ? ${name}
+                then throw "fleetix links: device '${name}' on link '${linkName}' must be a client with a publicKey and a name no host uses"
+                else {
+                  inherit name;
+                  inherit (binding) publicKey;
+                  allowedIPs = ["${binding.address}/${toString (addressPrefix binding.address)}"];
+                }) (
+                if serverName == null
+                then []
+                else builtins.attrNames (link.devices or {})
+              );
+          })
+        (topology.links or {});
     in
       baseLinks;
   };

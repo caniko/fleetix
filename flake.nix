@@ -9,7 +9,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     harbor-rs = {
-      url = "git+https://github.com/caniko/harbor-rs.git?ref=trunk&rev=3017b628b3a0603c2ebf7347a46951e8457ad414";
+      url = "git+https://github.com/caniko/harbor-rs.git?ref=trunk&rev=d43ae828e6c33744f744b1d84df8e632c6cee4a9";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.crane.follows = "crane";
       inputs.rust-overlay.follows = "rust-overlay";
@@ -309,11 +309,12 @@
             }
           );
 
-          fleetix-publication-policy = assert !(cargoToml.dependencies.pklx ? git);
-          assert cargoToml.package.documentation == "https://docs.rs/fleetix";
-            pkgs.runCommand "fleetix-publication-policy" {} ''
-              touch $out
-            '';
+          fleetix-publication-policy =
+            assert !(cargoToml.dependencies.pklx ? git);
+            assert cargoToml.package.documentation == "https://docs.rs/fleetix";
+              pkgs.runCommand "fleetix-publication-policy" {} ''
+                touch $out
+              '';
 
           fleetix-fmt = (treefmtFor system).config.build.check self;
 

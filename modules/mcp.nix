@@ -158,13 +158,14 @@
       harness = name;
       inherit (cfg) servers;
     });
-  rendered = lib.mapAttrs (name: harness:
-    mcp.render {
-      harness = name;
-      inherit (harness) dialect root;
-      servers = forHarness name harness;
-    })
-  enabled;
+  rendered =
+    lib.mapAttrs (name: harness:
+      mcp.render {
+        harness = name;
+        inherit (harness) dialect root;
+        servers = forHarness name harness;
+      })
+    enabled;
   mergeHarnesses = lib.filterAttrs (_: harness: harness.delivery == "merge") enabled;
   manifest = {
     version = 1;
