@@ -9,7 +9,7 @@
     else value;
   # Keep aligned with Gatus config/key/key.go. These are persisted history IDs.
   sanitize = value:
-  # Nix lowercases ASCII only; do not generate keys with different case folding.
+    # Nix lowercases ASCII only; do not generate keys with different case folding.
     assert lib.assertMsg (builtins.match "[ -~]*" value != null) "fleetix.gatus: monitor labels must be ASCII";
       lib.replaceStrings [" " "/" "_" "," "." "#" "+" "&"] ["-" "-" "-" "-" "-" "-" "-" "-"] (lib.toLower (lib.strings.trim value));
   key = group: name: "${sanitize group}_${sanitize name}";
@@ -270,11 +270,12 @@ in {
           else fail "${service} lacks a health policy or lifecycle reason";
       }) (builtins.attrNames catalog);
     excludedNames = map (s: s.service) excluded;
-    monitors = lib.concatMap (service: let
-      profile = catalog.${service};
-    in
-      lib.concatMap (id: render service profile id profile.health.${id}) (builtins.attrNames (profile.health or {})))
-    (lib.subtractLists excludedNames (builtins.attrNames catalog));
+    monitors =
+      lib.concatMap (service: let
+        profile = catalog.${service};
+      in
+        lib.concatMap (id: render service profile id profile.health.${id}) (builtins.attrNames (profile.health or {})))
+      (lib.subtractLists excludedNames (builtins.attrNames catalog));
     keys = map (m: m.key) monitors;
   in
     assert lib.assertMsg (builtins.length keys == builtins.length (lib.unique keys)) "fleetix.gatus: colliding monitor keys";

@@ -38,15 +38,16 @@
     cwd = supports "cwd" ["opencode" "omp" "codex" "hermes"] s.cwd;
     literalHeaders = lib.filterAttrs (_: builtins.isString) s.headers;
     envHeaders = lib.filterAttrs (_: value: builtins.isAttrs value && value ? env) s.headers;
-    headerValues = lib.mapAttrs (_: value:
-      if builtins.isString value
-      then value
-      else if dialect == "opencode"
-      then "{env:${value.env}}"
-      else if builtins.elem dialect ["claude" "gemini"]
-      then "\${${value.env}}"
-      else throw "fleetix.mcp.${name}: ${dialect} cannot represent environment-backed HTTP headers")
-    s.headers;
+    headerValues =
+      lib.mapAttrs (_: value:
+        if builtins.isString value
+        then value
+        else if dialect == "opencode"
+        then "{env:${value.env}}"
+        else if builtins.elem dialect ["claude" "gemini"]
+        then "\${${value.env}}"
+        else throw "fleetix.mcp.${name}: ${dialect} cannot represent environment-backed HTTP headers")
+      s.headers;
     common =
       (
         if local
