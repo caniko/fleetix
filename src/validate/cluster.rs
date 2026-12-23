@@ -106,6 +106,17 @@ impl Supply {
                             format!("{path} references unknown runner pool '{name}'"),
                         );
                     }
+                    if !matches!(pool.trust, ClusterTrust::CiTrusted | ClusterTrust::CiPublic) {
+                        report.error(
+                            "supply.runner_pool_trust",
+                            Some(format!("{path}.runnerPool")),
+                            pool.runner_pool.clone(),
+                            format!(
+                                "{path} binds runnerPool '{}' on non-CI trust level {:?}",
+                                name, pool.trust
+                            ),
+                        );
+                    }
                 }
                 validate_pool(id, pool, &path, report);
             }
@@ -365,6 +376,77 @@ mod tests {
         valid_pool["deviceResources"] = json!({"kvm": "mykubernetes.io/kvm"});
         t.supply.clusters["cloud"].pools["cpu"] = serde_json::from_value(valid_pool).unwrap();
         assert!(validate(&t).is_ok());
+    }
+
+    #[cfg(feature = "pkl")]
+    async fn codefloe_topology() -> Topology {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/supply/codefloe-runner-topology.pkl");
+        crate::load_topology(&path).await.unwrap()
+    }
+
+    #[cfg(feature = "pkl")]
+    #[tokio::test]
+    async fn restricts_runner_bindings_to_ci_pools() {
+        let mut t = codefloe_topology().await;
+        assert_eq!(
+            t.supply.clusters["cloud"].pools["nix"].trust,
+            ClusterTrust::CiTrusted
+        );
+        for trust in [ClusterTrust::CiTrusted, ClusterTrust::CiPublic] {
+            t.supply.clusters["cloud"].pools["nix"].trust = trust;
+            let report = validate(&t);
+            assert!(report.is_ok(), "{report:?}");
+            let matches = t
+                .supply
+                .cluster_pools_for_runner("codefloe.com", "canix-k8s-forgejo-v1");
+            let [("cloud", "nix", pool)] = matches.as_slice() else {
+                panic!("unexpected runner pools: {matches:?}");
+            };
+            assert_eq!(pool.namespace, "canix-forgejo-trusted");
+            assert_eq!(pool.trust, trust);
+        }
+        for trust in [ClusterTrust::Dev, ClusterTrust::Inference] {
+            t.supply.clusters["cloud"].pools["nix"].trust = trust;
+            let report = validate(&t);
+            assert!(
+                report.errors().any(|e| e.code == "supply.runner_pool_trust"
+                    && e.path.as_deref() == Some("supply.clusters.cloud.pools.nix.runnerPool")
+                    && e.value.as_deref() == Some("codefloe-k8s-nix")),
+                "{report:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "pkl")]
+    #[tokio::test]
+    async fn resolves_only_bound_runners_in_cluster_and_pool_order() {
+        let mut supply = codefloe_topology().await.supply;
+        let label = "canix-k8s-forgejo-v1";
+        for (host, query) in [("other.test", label), ("codefloe.com", "other")] {
+            assert_eq!(supply.cluster_pools_for_runner(host, query), []);
+        }
+
+        let other = supply.clusters["cloud"].clone();
+        supply.clusters.insert("backup".into(), other);
+        let pools = &mut supply.clusters["cloud"].pools;
+        pools.insert("extra".into(), pools["nix"].clone());
+        let mut unbound = pools["nix"].clone();
+        unbound.runner_pool = None;
+        pools.insert("unbound".into(), unbound);
+        assert!(matches!(
+            supply
+                .cluster_pools_for_runner("codefloe.com", label)
+                .as_slice(),
+            [
+                ("cloud", "nix", _),
+                ("cloud", "extra", _),
+                ("backup", "nix", _)
+            ]
+        ));
+
+        supply.runner_pools.clear();
+        assert_eq!(supply.cluster_pools_for_runner("codefloe.com", label), []);
     }
 
     #[cfg(feature = "pkl")]

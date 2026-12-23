@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Supply::cluster_pools_for_runner` finds cluster pools by forge host and
+  runner label in declaration order.
+
+### Changed
+
+- Only `ci-trusted` and `ci-public` cluster pools can bind a `runnerPool`.
+
 ## [0.20.0] - 2026-12-23
 
 ### Added

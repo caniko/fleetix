@@ -1,0 +1,35 @@
+import "../../../lib/topology/Schema.pkl" as S
+
+schemaVersion: UInt16 = 2
+links = new {}
+hosts = new {}
+domains = new S.Domains {}
+services = new S.Services {}
+supply = new S.Supply {
+  runnerPools = new {
+    ["codefloe-k8s-nix"] = new S.RunnerPool {
+      forgeHost = "codefloe.com"
+      labels = new Listing { "canix-k8s-forgejo-v1" }
+    }
+  }
+  clusters = new {
+    ["cloud"] = new S.OffloadCluster {
+      gateway = "https://gateway.example.test"
+      region = "east"
+      oidcAudience = "cloud"
+      pools = new {
+        ["nix"] = new S.ClusterPool {
+          system = "x86_64-linux"
+          namespace = "canix-forgejo-trusted"
+          trust = "ci-trusted"
+          runnerPool = "codefloe-k8s-nix"
+          slots = 1
+          cpuMillis = 4000
+          memoryMiB = 8192
+          storageClass = "rwo"
+          storageGiB = 64
+        }
+      }
+    }
+  }
+}
