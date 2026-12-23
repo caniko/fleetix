@@ -1,0 +1,15 @@
+[graph]
+all-features = true
+
+[advisories]
+# cargo-deny v2 always denies vulnerabilities. Only these maintenance notices are exempt.
+version = 2
+yanked = "deny"
+ignore = [
+  # chrono 0.4.45: direct (Cargo.toml:72) and via rmcp 3.9.0 -> schemars 1.2.3
+  # and nix-manager-core. Migrate public chrono::DateTime<Utc> APIs to jiff in 0.21.0.
+  "RUSTSEC-2026-0543",
+  # basic-toml 0.1.10: indirect only, locked via i18n-config -> basic-toml.
+  # Remove when the age / nix-manager-core dependency chain no longer pulls it in.
+  "RUSTSEC-2026-0374",
+]
