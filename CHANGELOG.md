@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-23
+
+### Added
+
+- Declare offload pools in `Supply.clusters`. `fleetix::compute::cluster`
+  reserves slots against live capacity and fences expired workers. A slot
+  stays unavailable until the controller confirms the pod and volume are idle.
+
 ## [0.19.0] - 2026-12-18
 
 ### Added
@@ -693,7 +701,9 @@ as H`) in aggregates. The automatic fleet-specific flattening workaround is
   check
 - simit project metadata configuration
 
-[Unreleased]: https://github.com/caniko/fleetix/compare/0.18.0...HEAD
+[Unreleased]: https://github.com/caniko/fleetix/compare/0.20.0...HEAD
+[0.20.0]: https://github.com/caniko/fleetix/compare/0.19.0...0.20.0
+[0.19.0]: https://github.com/caniko/fleetix/compare/0.18.0...0.19.0
 [0.18.0]: https://github.com/caniko/fleetix/compare/0.17.0...0.18.0
 [0.10.2]: https://github.com/caniko/fleetix/compare/0.10.1...0.10.2
 [0.10.1]: https://github.com/caniko/fleetix/compare/0.10.0...0.10.1

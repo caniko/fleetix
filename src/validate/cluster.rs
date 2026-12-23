@@ -14,7 +14,9 @@ fn gateway_origin(value: &str) -> bool {
         Some((host, port)) if !authority.ends_with(']') => (host, Some(port)),
         _ => (authority, None),
     };
-    if port.is_some_and(|p| !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err()) {
+    if port.is_some_and(|p| {
+        !p.bytes().all(|b| b.is_ascii_digit()) || !matches!(p.parse::<u16>(), Ok(1..))
+    }) {
         return false;
     }
     if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
@@ -53,6 +55,20 @@ impl Supply {
     pub(crate) fn validate_clusters(&self, report: &mut ValidationReport) {
         for (cluster_id, cluster) in &self.clusters {
             let path = format!("supply.clusters.{cluster_id}");
+            for (field, value) in [
+                ("id", cluster_id),
+                ("region", &cluster.region),
+                ("oidcAudience", &cluster.oidc_audience),
+            ] {
+                if value.trim().is_empty() {
+                    report.error(
+                        "supply.invalid_cluster_identity",
+                        Some(format!("{path}.{field}")),
+                        None,
+                        format!("{path}.{field} must not be blank"),
+                    );
+                }
+            }
             if !gateway_origin(&cluster.gateway) {
                 report.error(
                     "supply.invalid_gateway",
@@ -88,13 +104,13 @@ impl Supply {
                         );
                     }
                 }
-                validate_pool(pool, &path, report);
+                validate_pool(id, pool, &path, report);
             }
         }
     }
 }
 
-fn validate_pool(pool: &ClusterPool, path: &str, report: &mut ValidationReport) {
+fn validate_pool(id: &str, pool: &ClusterPool, path: &str, report: &mut ValidationReport) {
     use ClusterFeature::{GpuAmd, GpuNvidia, UsernsNixSandbox};
     let mut error = |code: &str, field: &str, reason: &str| {
         let field = format!("{path}.{field}");
@@ -105,6 +121,25 @@ fn validate_pool(pool: &ClusterPool, path: &str, report: &mut ValidationReport) 
             format!("{field}: {reason}"),
         );
     };
+    for (field, value) in [
+        ("id", id),
+        ("system", &pool.system),
+        ("storageClass", &pool.storage_class),
+    ] {
+        if value.trim().is_empty() {
+            error("supply.invalid_pool_identity", field, "must not be blank");
+        }
+    }
+    if !valid_hostname(&pool.namespace)
+        || pool.namespace.contains('.')
+        || pool.namespace.bytes().any(|b| b.is_ascii_uppercase())
+    {
+        error(
+            "supply.invalid_namespace",
+            "namespace",
+            "expected a DNS label",
+        );
+    }
     for (field, value) in [
         ("slots", pool.slots),
         ("cpuMillis", pool.cpu_millis),
@@ -143,7 +178,7 @@ fn validate_pool(pool: &ClusterPool, path: &str, report: &mut ValidationReport) 
         }
     }
     for (feature, name) in &pool.device_resources {
-        if !features.contains(feature) || !extended_resource(name) {
+        if *feature == UsernsNixSandbox || !features.contains(feature) || !extended_resource(name) {
             error(
                 "supply.invalid_device",
                 "deviceResources",
@@ -224,6 +259,7 @@ mod tests {
             "https://g#x",
             "https://g/.",
             "https://g/path",
+            "https://g:0",
             "https://g:65536",
             "https://999.1.1.1",
             "https://[bad]",
@@ -252,6 +288,12 @@ mod tests {
         let mut t = topology();
         let base = serde_json::to_value(&t.supply.clusters["cloud"].pools["cpu"]).unwrap();
         for (code, patch) in [
+            ("invalid_namespace", json!({"namespace":"a.b"})),
+            ("invalid_pool_identity", json!({"system":" "})),
+            (
+                "invalid_device",
+                json!({"features":["userns-nix-sandbox"],"deviceResources":{"userns-nix-sandbox":"example.org/device"}}),
+            ),
             ("unknown_runner_pool", json!({"runnerPool":"missing"})),
             ("invalid_slot_capacity", json!({"slots":0})),
             (

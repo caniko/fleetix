@@ -742,6 +742,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
                 if record.revoked_at.is_some() {
                     return Err(ClusterError::Fenced);
                 }
+                state.live(owner, record.grant.fence(), now)?;
                 return Ok(Reservation::Replay(record.grant.clone()));
             }
             if [owner, &request.request_id, &request.repo_id, &request.mode]
@@ -1136,6 +1137,25 @@ mod tests {
         writer.bind_start(OWNER, f, binding(), time(2)).unwrap();
         writer.confirm_running(OWNER, f, "uid", time(3)).unwrap();
         writer.status(OWNER, "job", time(3)).unwrap()
+    }
+
+    #[test]
+    fn replay_cannot_return_a_grant_from_a_future_heartbeat() {
+        let supply = supply(1, 32);
+        let mut row = Row::default();
+        let mut writer = issuer(&supply, &mut row);
+        let grant = granted(writer.reserve(OWNER, request("job"), time(0)));
+        writer
+            .heartbeat(OWNER, grant.fence(), None, time(15))
+            .unwrap();
+        assert_eq!(
+            writer.reserve(OWNER, request("job"), time(14)),
+            Err(ClusterError::Fenced)
+        );
+        assert!(matches!(
+            writer.reserve(OWNER, request("job"), time(15)),
+            Ok(Reservation::Replay(_))
+        ));
     }
 
     #[test]

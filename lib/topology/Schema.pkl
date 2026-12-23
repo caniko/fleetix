@@ -490,14 +490,14 @@ typealias ClusterTrust = "dev" | "ci-trusted" | "ci-public" | "inference"
 
 class ClusterPool {
   tier: "generic-baseline" = "generic-baseline"
-  system: String
-  namespace: String
+  system: String(!this.trim().isEmpty)
+  namespace: String(this.matches(Regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")))
   trust: ClusterTrust
   features: Listing<ClusterFeature> = new Listing {}
   slots: UInt32(this > 0)
   cpuMillis: UInt32(this > 0)
   memoryMiB: UInt32(this > 0)
-  storageClass: String
+  storageClass: String(!this.trim().isEmpty)
   storageGiB: UInt32(this > 0)
   deviceResources: Mapping<ClusterFeature, String> = new {}
   gpuMemoryMiB: UInt32? = null
@@ -507,8 +507,8 @@ class ClusterPool {
 class OffloadCluster {
   gateway: String
   transport: "https" | "wireguard-https" = "https"
-  oidcAudience: String
-  region: String
+  oidcAudience: String(!this.trim().isEmpty)
+  region: String(!this.trim().isEmpty)
   pools: Mapping<String, ClusterPool>
 }
 
