@@ -30,7 +30,7 @@ fn gateway_origin(value: &str) -> bool {
             .or_else(|| last.strip_prefix("0X"))
             .is_some_and(|n| n.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return name.parse::<Ipv4Addr>().is_ok();
+        return host.parse::<Ipv4Addr>().is_ok();
     }
     valid_hostname(name)
 }
@@ -41,7 +41,10 @@ fn extended_resource(value: &str) -> bool {
     };
     valid_hostname(domain)
         && !domain.bytes().any(|b| b.is_ascii_uppercase())
-        && !domain.ends_with("kubernetes.io")
+        && domain != "kubernetes.io"
+        && !domain.ends_with(".kubernetes.io")
+        && domain != "k8s.io"
+        && !domain.ends_with(".k8s.io")
         && !domain.starts_with("requests.")
         && name.len() <= 63
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -245,6 +248,7 @@ mod tests {
             "https://gateway:443/",
             "https://[::1]:8443",
             "https://192.0.2.1",
+            "https://gateway.example.test.",
         ] {
             t.supply.clusters["cloud"].gateway = gateway.into();
             assert!(validate(&t).is_ok(), "{gateway}");
@@ -264,6 +268,7 @@ mod tests {
             "https://999.1.1.1",
             "https://[bad]",
             "https://a b",
+            "https://127.0.0.1.",
         ] {
             t.supply.clusters["cloud"].gateway = gateway.into();
             rejects(&t, "supply.invalid_gateway");
@@ -310,6 +315,22 @@ mod tests {
                 json!({"deviceResources":{"kvm":"devices.kubevirt.io/kvm"}}),
             ),
             (
+                "invalid_device",
+                json!({"features":["kvm"],"deviceResources":{"kvm":"k8s.io/kvm"}}),
+            ),
+            (
+                "invalid_device",
+                json!({"features":["kvm"],"deviceResources":{"kvm":"devices.k8s.io/kvm"}}),
+            ),
+            (
+                "invalid_device",
+                json!({"features":["kvm"],"deviceResources":{"kvm":"kubernetes.io/kvm"}}),
+            ),
+            (
+                "invalid_device",
+                json!({"features":["kvm"],"deviceResources":{"kvm":"devices.kubernetes.io/kvm"}}),
+            ),
+            (
                 "multiple_gpu_vendors",
                 json!({"features":["gpu-nvidia","gpu-amd"],"gpuMemoryMiB":1024,"deviceResources":{"gpu-amd":"amd.com/gpu","gpu-nvidia":"nvidia.com/gpu"}}),
             ),
@@ -339,6 +360,11 @@ mod tests {
             t.supply.clusters["cloud"].pools["cpu"] = serde_json::from_value(pool).unwrap();
             rejects(&t, &format!("supply.{code}"));
         }
+        let mut valid_pool = base;
+        valid_pool["features"] = json!(["kvm"]);
+        valid_pool["deviceResources"] = json!({"kvm": "mykubernetes.io/kvm"});
+        t.supply.clusters["cloud"].pools["cpu"] = serde_json::from_value(valid_pool).unwrap();
+        assert!(validate(&t).is_ok());
     }
 
     #[cfg(feature = "pkl")]

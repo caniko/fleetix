@@ -305,6 +305,8 @@ struct Record {
     request_digest: [u8; 32],
     request: ClusterRequest,
     last_transfer: DateTime<Utc>,
+    #[serde(default)]
+    last_worker_heartbeat: Option<DateTime<Utc>>,
     revoked_at: Option<DateTime<Utc>>,
 }
 
@@ -776,6 +778,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
                     request_digest: digest,
                     request,
                     last_transfer: now,
+                    last_worker_heartbeat: None,
                     revoked_at: None,
                 },
             );
@@ -889,22 +892,26 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         now: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, ClusterError> {
         self.transact(now, |state, _| {
-            let grant = &state.live(owner, fence, now)?.grant;
-            match (grant.state, worker) {
+            let record = state.live(owner, fence, now)?;
+            let grant = &record.grant;
+            let worker_at = match (grant.state, worker) {
                 (RequestState::Running, Some((uid, at)))
                     if grant.pod_uid() == Some(uid)
-                        && at > grant.claim.heartbeat_at
+                        && record.last_worker_heartbeat.is_none_or(|prev| at > prev)
                         && grant.claim.started_at.is_some_and(|start| at >= start)
                         && at <= now
-                        && (now - at).num_seconds().unsigned_abs() < HEARTBEAT_SECS => {}
+                        && now - at < TimeDelta::seconds(HEARTBEAT_SECS.cast_signed()) =>
+                {
+                    Some(at)
+                }
                 (
                     RequestState::Reserved
                     | RequestState::Staged
                     | RequestState::Reconciling(ReconcileReason::StartPending),
                     None,
-                ) => {}
+                ) => None,
                 _ => return Err(ClusterError::Fenced),
-            }
+            };
             let mut tracker = state.tracker(&grant.pool, grant.slot, now)?;
             let claim = tracker.heartbeat(
                 fence.claim_id,
@@ -918,7 +925,11 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
                 now,
             )?;
             let expires_at = claim.expires_at;
-            state.active.get_mut(fence.claim_id).unwrap().grant.claim = claim;
+            let record = state.active.get_mut(fence.claim_id).unwrap();
+            record.grant.claim = claim;
+            if let Some(at) = worker_at {
+                record.last_worker_heartbeat = Some(at);
+            }
             Ok(expires_at)
         })
     }
@@ -1555,6 +1566,43 @@ mod tests {
             writer
                 .finish(OWNER, f, "uid", true, time(75 + 86400))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn worker_heartbeat_tracks_worker_timestamp_independently_of_receipt_clock() {
+        let supply = supply(1, 32);
+        let mut row = Row::default();
+        let mut writer = issuer(&supply, &mut row);
+        let grant = granted(writer.reserve(OWNER, request("job"), time(0)));
+        let f = grant.fence();
+        writer.source_progress(OWNER, f, true, time(1)).unwrap();
+        writer.bind_start(OWNER, f, binding(), time(2)).unwrap();
+        writer.heartbeat(OWNER, f, None, time(3)).unwrap();
+        writer.confirm_running(OWNER, f, "uid", time(3)).unwrap();
+        // First running heartbeat at started_at succeeds even if a staging heartbeat ran at the same second.
+        assert_eq!(
+            writer.heartbeat(OWNER, f, Some(("uid", time(3))), time(3)),
+            Ok(time(63))
+        );
+        // A lagged heartbeat followed by a strictly newer worker heartbeat must not be fenced by receipt lag.
+        assert_eq!(
+            writer.heartbeat(OWNER, f, Some(("uid", time(15))), time(20)),
+            Ok(time(80))
+        );
+        assert_eq!(
+            writer.heartbeat(OWNER, f, Some(("uid", time(19))), time(21)),
+            Ok(time(81))
+        );
+        // Replaying the same worker timestamp is still fenced.
+        assert_eq!(
+            writer.heartbeat(OWNER, f, Some(("uid", time(19))), time(22)),
+            Err(ClusterError::Fenced)
+        );
+        // Exact HEARTBEAT_SECS staleness is still fenced.
+        assert_eq!(
+            writer.heartbeat(OWNER, f, Some(("uid", time(20))), time(35)),
+            Err(ClusterError::Fenced)
         );
     }
 
