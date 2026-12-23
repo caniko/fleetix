@@ -845,6 +845,33 @@ pub struct Supply {
     pub clusters: IndexMap<String, OffloadCluster>,
 }
 
+impl Supply {
+    /// Return every `(cluster_id, pool_id, pool)` whose `runner_pool` references
+    /// a declared runner pool offering `(forge_host, label)`, in declaration order.
+    pub fn cluster_pools_for_runner(
+        &self,
+        forge_host: &str,
+        label: &str,
+    ) -> Vec<(&str, &str, &ClusterPool)> {
+        let mut matches = Vec::new();
+        for (cluster_id, cluster) in &self.clusters {
+            for (pool_id, pool) in &cluster.pools {
+                let Some(runner) = pool
+                    .runner_pool
+                    .as_ref()
+                    .and_then(|id| self.runner_pools.get(id))
+                else {
+                    continue;
+                };
+                if runner.forge_host == forge_host && runner.labels.iter().any(|l| l == label) {
+                    matches.push((cluster_id.as_str(), pool_id.as_str(), pool));
+                }
+            }
+        }
+        matches
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClusterFeature {
