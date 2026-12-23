@@ -841,6 +841,76 @@ pub struct Supply {
     pub caches: IndexMap<String, BinaryCache>,
     #[serde(default)]
     pub budgets: IndexMap<String, Budget>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub clusters: IndexMap<String, OffloadCluster>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClusterFeature {
+    UsernsNixSandbox,
+    Kvm,
+    GpuNvidia,
+    GpuAmd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClusterTrust {
+    Dev,
+    CiTrusted,
+    CiPublic,
+    Inference,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClusterTier {
+    #[default]
+    GenericBaseline,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClusterTransport {
+    #[default]
+    Https,
+    WireguardHttps,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterPool {
+    #[serde(default)]
+    pub tier: ClusterTier,
+    pub system: String,
+    pub namespace: String,
+    pub trust: ClusterTrust,
+    #[serde(default)]
+    pub features: Vec<ClusterFeature>,
+    pub slots: u32,
+    pub cpu_millis: u32,
+    #[serde(rename = "memoryMiB")]
+    pub memory_mib: u32,
+    pub storage_class: String,
+    #[serde(rename = "storageGiB")]
+    pub storage_gib: u32,
+    #[serde(default)]
+    pub device_resources: std::collections::BTreeMap<ClusterFeature, String>,
+    #[serde(rename = "gpuMemoryMiB")]
+    pub gpu_memory_mib: Option<u32>,
+    pub runner_pool: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OffloadCluster {
+    pub gateway: String,
+    #[serde(default)]
+    pub transport: ClusterTransport,
+    pub oidc_audience: String,
+    pub region: String,
+    pub pools: IndexMap<String, ClusterPool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

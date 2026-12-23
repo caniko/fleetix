@@ -485,10 +485,38 @@ class BinaryCache {
   service: String? = null
 }
 
+typealias ClusterFeature = "userns-nix-sandbox" | "kvm" | "gpu-nvidia" | "gpu-amd"
+typealias ClusterTrust = "dev" | "ci-trusted" | "ci-public" | "inference"
+
+class ClusterPool {
+  tier: "generic-baseline" = "generic-baseline"
+  system: String
+  namespace: String
+  trust: ClusterTrust
+  features: Listing<ClusterFeature> = new Listing {}
+  slots: UInt32(this > 0)
+  cpuMillis: UInt32(this > 0)
+  memoryMiB: UInt32(this > 0)
+  storageClass: String
+  storageGiB: UInt32(this > 0)
+  deviceResources: Mapping<ClusterFeature, String> = new {}
+  gpuMemoryMiB: UInt32? = null
+  runnerPool: String? = null
+}
+
+class OffloadCluster {
+  gateway: String
+  transport: "https" | "wireguard-https" = "https"
+  oidcAudience: String
+  region: String
+  pools: Mapping<String, ClusterPool>
+}
+
 class Supply {
   runnerPools: Mapping<String, RunnerPool> = new {}
   caches: Mapping<String, BinaryCache> = new {}
   budgets: Mapping<String, Budget> = new {}
+  clusters: Mapping<String, OffloadCluster> = new {}
 }
 
 /// A monthly agent-minute allowance shared by the named runner pools.

@@ -9,6 +9,7 @@ use std::fmt;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
+pub mod cluster;
 /// Advisory evaluation placement and post-claim capacity checks.
 pub mod evaluation;
 
