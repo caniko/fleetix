@@ -1,0 +1,41 @@
+import "../../../lib/topology/Schema.pkl" as S
+
+schemaVersion: UInt16 = 2
+links = new {}
+hosts = new {}
+domains = new S.Domains {}
+services = new S.Services {}
+supply = new S.Supply {
+  runnerPools = new {
+    ["linux"] = new S.RunnerPool {
+      forgeHost = "git.example.test"
+      labels = new Listing { "linux" }
+    }
+  }
+  clusters = new {
+    ["east"] = new S.OffloadCluster {
+      gateway = "https://gateway.example.test:8443"
+      oidcAudience = "east"
+      region = "east"
+      pools = new {
+        ["worker"] = new S.ClusterPool {
+          system = "x86_64-linux"
+          namespace = "trusted"
+          trust = "ci-trusted"
+          features = new Listing { "userns-nix-sandbox"; "kvm"; "gpu-nvidia" }
+          slots = 2
+          cpuMillis = 4000
+          memoryMiB = 32768
+          storageClass = "rwo"
+          storageGiB = 128
+          deviceResources = new {
+            ["kvm"] = "devices.kubevirt.io/kvm"
+            ["gpu-nvidia"] = "nvidia.com/gpu"
+          }
+          gpuMemoryMiB = 16384
+          runnerPool = "linux"
+        }
+      }
+    }
+  }
+}
