@@ -58,7 +58,7 @@ impl ValidationReport {
             .filter(|issue| issue.severity == ValidationSeverity::Warning)
     }
 
-    fn error(
+    pub(crate) fn error(
         &mut self,
         code: impl Into<String>,
         path: Option<String>,

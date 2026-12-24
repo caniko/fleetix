@@ -16,6 +16,8 @@ use std::fmt;
 
 pub const LEASE_SECS: u64 = 60;
 pub const HEARTBEAT_SECS: u64 = 15;
+pub const MAX_OBSERVATION_AGE: TimeDelta =
+    TimeDelta::seconds(super::MAX_TELEMETRY_TTL_SECS.cast_signed());
 const TRANSFER_IDLE: TimeDelta = TimeDelta::seconds(120);
 const STAGING_LIMIT: TimeDelta = TimeDelta::minutes(10);
 const RETENTION: TimeDelta = TimeDelta::hours(24);
@@ -68,7 +70,7 @@ pub enum PoolReadiness {
 
 /// Live evidence, never restored from the durable snapshot. `ReadySlots` is
 /// total schedulable capacity, before subtracting this writer's own leases.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolObservation {
     pub tested_at: DateTime<Utc>,
     pub observed_at: DateTime<Utc>,
@@ -77,6 +79,22 @@ pub struct PoolObservation {
     pub currently_usable: BTreeSet<ClusterFeature>,
     pub capacity: PoolReadiness,
     pub reserved_overhead_bytes: u64,
+}
+
+impl PoolObservation {
+    // Test results and live capacity have independent clocks. At the same
+    // test timestamp an expiring proof can only remove permissions.
+    fn supersedes(&self, old: &Self) -> bool {
+        (self.tested_at > old.tested_at
+            || (self.tested_at == old.tested_at
+                && (!self.baseline_tested || old.baseline_tested)
+                && self.admission_tested.is_subset(&old.admission_tested)))
+            && (self.observed_at > old.observed_at
+                || (self.observed_at == old.observed_at
+                    && self.currently_usable == old.currently_usable
+                    && self.capacity == old.capacity
+                    && self.reserved_overhead_bytes == old.reserved_overhead_bytes))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +122,7 @@ impl Pools<'_> {
     fn availability(
         &self,
         id: &PoolId,
+        state: &ClusterSnapshot,
         held: u32,
         now: DateTime<Utc>,
     ) -> Result<PoolAvailability, ClusterError> {
@@ -117,6 +136,18 @@ impl Pools<'_> {
         let Some(obs) = self.observations.get(id) else {
             return blocked(BlockReason::Stale);
         };
+        if state.watermark(id) != Some(obs) {
+            return blocked(BlockReason::Stale);
+        }
+        // A renamed or removed pool can still have pods in this namespace.
+        // Legacy records without a namespace hold the cluster until drained.
+        if state.active.values().any(|r| {
+            r.grant.pool.cluster_id == id.cluster_id
+                && (r.namespace.is_empty()
+                    || (r.namespace == pool.namespace && r.grant.trust != pool.trust))
+        }) {
+            return blocked(BlockReason::Draining);
+        }
         if [obs.tested_at, obs.observed_at]
             .iter()
             .any(|&at| at > now || now - at >= self.freshness)
@@ -191,6 +222,7 @@ pub enum ReconcileReason {
     LeaseExpired,
     TransferIdle,
     StagingLimit,
+    PoolChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +336,8 @@ struct Record {
     grant: ClusterSlotGrant,
     request_digest: [u8; 32],
     request: ClusterRequest,
+    #[serde(default)]
+    namespace: String,
     last_transfer: DateTime<Utc>,
     #[serde(default)]
     last_worker_heartbeat: Option<DateTime<Utc>>,
@@ -365,6 +399,9 @@ pub struct ClusterSnapshot {
     next_generation: u64,
     // Cluster -> pool -> slot; absent slots start at epoch 1.
     epochs: BTreeMap<String, BTreeMap<String, BTreeMap<u32, u64>>>,
+    // Replay fences only: on restart a new live observation is still required.
+    #[serde(default)]
+    watermarks: BTreeMap<String, BTreeMap<String, PoolObservation>>,
     active: BTreeMap<String, Record>,
     // Owner -> request ID. Retain the final status for recovery by ID.
     retired: BTreeMap<String, BTreeMap<String, Record>>,
@@ -375,6 +412,7 @@ impl Default for ClusterSnapshot {
         Self {
             next_generation: 1,
             epochs: BTreeMap::new(),
+            watermarks: BTreeMap::new(),
             active: BTreeMap::new(),
             retired: BTreeMap::new(),
         }
@@ -382,22 +420,36 @@ impl Default for ClusterSnapshot {
 }
 
 /// Serialize writers across the owner/request index, generation and pool state.
-/// For example, lock the snapshot row with SELECT FOR UPDATE, deserialize, run
-/// `update` exactly once, save and COMMIT before returning its value. A storage
+/// For example, lock the snapshot row with SELECT FOR UPDATE, deserialize,
+/// sample the trusted issuer clock under the lock, call `update` exactly once
+/// with that timestamp, save and COMMIT before returning its value. A storage
 /// failure must not publish the value. Even a denied operation may expire a
 /// lease; the closure's return value is not a transaction rollback signal.
 pub trait ClusterStateStore {
     type Error: fmt::Display;
     fn transaction<T>(
         &mut self,
-        update: impl FnOnce(&mut ClusterSnapshot) -> T,
+        update: impl FnOnce(&mut ClusterSnapshot, DateTime<Utc>) -> T,
     ) -> Result<T, Self::Error>;
 }
 
 impl ClusterSnapshot {
-    fn advance(&mut self, now: DateTime<Utc>) {
+    fn watermark(&self, id: &PoolId) -> Option<&PoolObservation> {
+        self.watermarks.get(&id.cluster_id)?.get(&id.pool_id)
+    }
+
+    fn advance(&mut self, pools: &Pools<'_>, now: DateTime<Utc>) {
         for record in self.active.values_mut() {
             record.advance(now);
+            if record.revoked_at.is_none()
+                && !pools.pool(&record.grant.pool).is_ok_and(|pool| {
+                    pool.namespace == record.namespace
+                        && pool.trust == record.grant.trust
+                        && pool.system == record.request.system
+                })
+            {
+                record.revoke(RequestState::Reconciling(ReconcileReason::PoolChanged), now);
+            }
         }
         self.retired.retain(|_, requests| {
             requests.retain(|_, record| record.revoked_at.is_none_or(|at| now - at < RETENTION));
@@ -515,7 +567,7 @@ impl ClusterSnapshot {
             .map(|g| g.slot)
             .collect();
         let available =
-            pools.availability(id, u32::try_from(held.len()).unwrap_or(u32::MAX), now)?;
+            pools.availability(id, self, u32::try_from(held.len()).unwrap_or(u32::MAX), now)?;
         match available.readiness {
             PoolReadiness::ReadySlots(_) => {}
             PoolReadiness::ScaleFromZeroCapable => {
@@ -642,6 +694,14 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
     ) -> Result<Self, ValidationReport> {
         let mut report = ValidationReport::default();
         supply.validate_clusters(&mut report);
+        if freshness <= TimeDelta::zero() || freshness > MAX_OBSERVATION_AGE {
+            report.error(
+                "compute.invalid_observation_freshness",
+                None,
+                Some(freshness.to_string()),
+                "cluster observation freshness must be positive and at most 300 seconds",
+            );
+        }
         if !report.is_ok() {
             return Err(report);
         }
@@ -658,12 +718,13 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
     fn transact<T>(
         &mut self,
         now: DateTime<Utc>,
-        update: impl FnOnce(&mut ClusterSnapshot, &Pools<'_>) -> Result<T, ClusterError>,
+        update: impl FnOnce(&mut ClusterSnapshot, &Pools<'_>, DateTime<Utc>) -> Result<T, ClusterError>,
     ) -> Result<T, ClusterError> {
         self.store
-            .transaction(|state| {
-                state.advance(now);
-                update(state, &self.pools)
+            .transaction(|state, locked_at| {
+                let now = now.max(locked_at);
+                state.advance(&self.pools, now);
+                update(state, &self.pools, now)
             })
             .map_err(|error| ClusterError::Storage(error.to_string()))?
     }
@@ -675,14 +736,24 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         observation: PoolObservation,
     ) -> Result<(), ClusterError> {
         self.pools.pool(&id)?;
-        if self
-            .pools
-            .observations
-            .get(&id)
-            .is_some_and(|old| observation.observed_at < old.observed_at)
-        {
-            return Err(ClusterError::Compute(ComputeError::StaleSequence));
-        }
+        self.store
+            .transaction(|state, _| {
+                if let Some(old) = state.watermark(&id) {
+                    if !observation.supersedes(old) {
+                        return Err(ClusterError::Compute(ComputeError::StaleSequence));
+                    }
+                    if *old == observation {
+                        return Ok(());
+                    }
+                }
+                state
+                    .watermarks
+                    .entry(id.cluster_id.clone())
+                    .or_default()
+                    .insert(id.pool_id.clone(), observation.clone());
+                Ok(())
+            })
+            .map_err(|error| ClusterError::Storage(error.to_string()))??;
         self.pools.observations.insert(id, observation);
         Ok(())
     }
@@ -692,16 +763,16 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         id: &PoolId,
         now: DateTime<Utc>,
     ) -> Result<PoolAvailability, ClusterError> {
-        self.transact(now, |state, pools| {
+        self.transact(now, |state, pools, now| {
             let held = u32::try_from(state.held(id).count()).unwrap_or(u32::MAX);
-            pools.availability(id, held, now)
+            pools.availability(id, state, held, now)
         })
     }
 
     /// Run from the issuer's timer even when requests are idle. Return all
     /// quarantined and unresolved starts for the gateway's reconciliation loop.
     pub fn reconcile(&mut self, now: DateTime<Utc>) -> Result<Vec<ClusterSlotGrant>, ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, _| {
             Ok(state
                 .active
                 .values()
@@ -719,7 +790,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         request_id: &str,
         now: DateTime<Utc>,
     ) -> Result<ClusterSlotGrant, ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, _| {
             state
                 .lookup(owner, request_id)
                 .map(|r| r.grant.clone())
@@ -736,7 +807,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, &request).map_err(|_| ClusterError::InvalidRequest)?;
         let digest: [u8; 32] = hash.finalize().into();
-        self.transact(now, |state, pools| {
+        self.transact(now, |state, pools, now| {
             if let Some(record) = state.lookup(owner, &request.request_id) {
                 if record.request_digest != digest {
                     return Err(ClusterError::Conflict);
@@ -776,6 +847,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
                 Record {
                     grant: grant.clone(),
                     request_digest: digest,
+                    namespace: pools.pool(&request.pool)?.namespace.clone(),
                     request,
                     last_transfer: now,
                     last_worker_heartbeat: None,
@@ -794,7 +866,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         complete: bool,
         now: DateTime<Utc>,
     ) -> Result<(), ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, now| {
             let record = state.live(owner, fence, now)?;
             if record.grant.state != RequestState::Reserved {
                 return Err(ClusterError::Conflict);
@@ -817,7 +889,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         binding: StartBinding,
         now: DateTime<Utc>,
     ) -> Result<StartOutcome, ClusterError> {
-        self.transact(now, |state, pools| {
+        self.transact(now, |state, pools, now| {
             let record = state.live(owner, fence, now)?;
             if let Some(execution) = &record.grant.execution {
                 if execution.binding != binding {
@@ -855,7 +927,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         pod_uid: &str,
         now: DateTime<Utc>,
     ) -> Result<(), ClusterError> {
-        self.transact(now, |state, pools| {
+        self.transact(now, |state, pools, now| {
             let grant = &state.checked(owner, fence)?.grant;
             if pod_uid.trim().is_empty()
                 || grant.execution.is_none()
@@ -891,7 +963,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         worker: Option<(&str, DateTime<Utc>)>,
         now: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, now| {
             let record = state.live(owner, fence, now)?;
             let grant = &record.grant;
             let worker_at = match (grant.state, worker) {
@@ -942,7 +1014,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         pod_uid: &str,
         now: DateTime<Utc>,
     ) -> Result<(), ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, now| {
             state.live(owner, fence, now)?.writer(pod_uid)
         })
     }
@@ -956,7 +1028,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         succeeded: bool,
         now: DateTime<Utc>,
     ) -> Result<(), ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, now| {
             state.live(owner, fence, now)?.writer(pod_uid)?;
             let result = if succeeded {
                 RequestState::Succeeded
@@ -978,7 +1050,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         fence: Fence<'_>,
         now: DateTime<Utc>,
     ) -> Result<(), ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, now| {
             let record = state.checked(owner, fence)?;
             if record.revoked_at.is_none() {
                 state.active.get_mut(fence.claim_id).unwrap().revoke(
@@ -1000,7 +1072,7 @@ impl<'a, S: ClusterStateStore> ClusterAdmission<'a, S> {
         pod_uid: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<u64, ClusterError> {
-        self.transact(now, |state, _| {
+        self.transact(now, |state, _, _| {
             let record = state.checked(owner, fence)?;
             if record.revoked_at.is_none() || record.grant.pod_uid() != pod_uid {
                 return Err(ClusterError::Fenced);
@@ -1049,6 +1121,7 @@ mod tests {
     struct Row {
         bytes: Option<Vec<u8>>,
         fail_commit: bool,
+        locked_at: DateTime<Utc>,
     }
 
     impl ClusterStateStore for Row {
@@ -1056,14 +1129,14 @@ mod tests {
 
         fn transaction<T>(
             &mut self,
-            update: impl FnOnce(&mut ClusterSnapshot) -> T,
+            update: impl FnOnce(&mut ClusterSnapshot, DateTime<Utc>) -> T,
         ) -> Result<T, Self::Error> {
             let mut snapshot = self
                 .bytes
                 .as_deref()
                 .map(|bytes| serde_json::from_slice(bytes).unwrap())
                 .unwrap_or_default();
-            let result = update(&mut snapshot);
+            let result = update(&mut snapshot, self.locked_at);
             if self.fail_commit {
                 return Err("commit failed");
             }
@@ -1151,6 +1224,128 @@ mod tests {
     }
 
     #[test]
+    fn changed_trust_fences_the_old_worker_until_namespace_quiescence() {
+        for rename in [false, true] {
+            let mut supply = supply(2, 32);
+            let mut row = Row::default();
+            let old = running(&mut issuer(&supply, &mut row));
+            let pools = &mut supply.clusters["east"].pools;
+            let mut config = pools.shift_remove("build").unwrap();
+            config.trust = ClusterTrust::CiTrusted;
+            let mut next = request("trusted");
+            next.trust = config.trust;
+            if rename {
+                next.pool.pool_id = "another".into();
+            }
+            pools.insert(next.pool.pool_id.clone(), config);
+            let mut writer = ClusterAdmission::new(&supply, &mut row, MAX_OBSERVATION_AGE).unwrap();
+            writer.observe(next.pool.clone(), observation(4)).unwrap();
+            assert_eq!(
+                writer.heartbeat(OWNER, old.fence(), Some(("uid", time(4))), time(4)),
+                Err(ClusterError::Fenced)
+            );
+            assert_eq!(
+                writer.authorize_write(OWNER, old.fence(), "uid", time(4)),
+                Err(ClusterError::Fenced)
+            );
+            assert_eq!(
+                writer.reserve(OWNER, next.clone(), time(4)),
+                Err(ClusterError::Unavailable(BlockReason::Draining))
+            );
+            writer
+                .confirm_pod_and_volume_quiescent(OWNER, old.fence(), Some("uid"), time(5))
+                .unwrap();
+            assert_eq!(
+                granted(writer.reserve(OWNER, next, time(5))).trust,
+                ClusterTrust::CiTrusted
+            );
+        }
+    }
+
+    #[test]
+    fn later_delivery_cannot_restore_a_withdrawn_test_or_drained_capacity() {
+        let supply = supply(2, 32);
+        let mut row = Row::default();
+        let mut writer = issuer(&supply, &mut row);
+        let mut failed = observation(10);
+        failed.admission_tested.remove(&Kvm);
+        writer.observe(pool(), failed.clone()).unwrap();
+        for tested in [9, 10] {
+            let older = PoolObservation {
+                tested_at: time(tested),
+                ..observation(11)
+            };
+            assert_eq!(
+                writer.observe(pool(), older),
+                Err(ClusterError::Compute(ComputeError::StaleSequence))
+            );
+        }
+        let mut needs_kvm = request("vm");
+        needs_kvm.required_features.insert(Kvm);
+        assert_eq!(
+            writer.reserve(OWNER, needs_kvm, time(11)),
+            Err(ClusterError::Unavailable(BlockReason::MissingFeature))
+        );
+        failed.observed_at = time(12);
+        failed.capacity = PoolReadiness::Blocked(BlockReason::Draining);
+        writer.observe(pool(), failed).unwrap();
+        let mut restarted = ClusterAdmission::new(&supply, &mut row, MAX_OBSERVATION_AGE).unwrap();
+        for observed in [11, 12] {
+            assert_eq!(
+                restarted.observe(pool(), observation(observed)),
+                Err(ClusterError::Compute(ComputeError::StaleSequence))
+            );
+        }
+        assert_eq!(
+            restarted.reserve(OWNER, request("job"), time(13)),
+            Err(ClusterError::Unavailable(BlockReason::Stale))
+        );
+        restarted.observe(pool(), observation(13)).unwrap();
+        granted(restarted.reserve(OWNER, request("job"), time(13)));
+    }
+
+    #[test]
+    fn expiry_during_transaction_wait_precedes_renewal() {
+        let supply = supply(1, 32);
+        let mut row = Row::default();
+        let mut writer = issuer(&supply, &mut row);
+        let grant = granted(writer.reserve(OWNER, request("job"), time(0)));
+        writer.store.locked_at = time(61);
+        assert_eq!(
+            writer.heartbeat(OWNER, grant.fence(), None, time(59)),
+            Err(ClusterError::Fenced)
+        );
+        assert_eq!(
+            writer.reconcile(time(61)).unwrap()[0].state,
+            RequestState::Reconciling(ReconcileReason::LeaseExpired)
+        );
+    }
+
+    #[test]
+    fn cluster_freshness_cannot_exceed_tracker_ceiling() {
+        let supply = supply(1, 32);
+        let mut row = Row::default();
+        for invalid in [
+            TimeDelta::seconds(-1),
+            TimeDelta::zero(),
+            TimeDelta::seconds(301),
+            TimeDelta::days(2),
+        ] {
+            assert!(ClusterAdmission::new(&supply, &mut row, invalid).is_err());
+        }
+        let mut writer = ClusterAdmission::new(&supply, &mut row, TimeDelta::seconds(300)).unwrap();
+        writer.observe(pool(), observation(0)).unwrap();
+        assert_eq!(
+            writer.availability(&pool(), time(299)).unwrap().readiness,
+            PoolReadiness::ReadySlots(1)
+        );
+        assert_eq!(
+            writer.availability(&pool(), time(300)).unwrap().readiness,
+            PoolReadiness::Blocked(BlockReason::Stale)
+        );
+    }
+
+    #[test]
     fn replay_cannot_return_a_grant_from_a_future_heartbeat() {
         let supply = supply(1, 32);
         let mut row = Row::default();
@@ -1186,6 +1381,8 @@ mod tests {
             );
         }
         for (tested, observed) in [(30, 0), (0, 30), (31, 31)] {
+            let mut row = Row::default();
+            let mut writer = issuer(&supply, &mut row);
             writer
                 .observe(
                     pool(),
@@ -1208,14 +1405,15 @@ mod tests {
     #[test]
     fn installed_zero_nodes_are_not_a_device_or_a_grant() {
         let supply = supply(1, 32);
-        let mut row = Row::default();
-        let mut writer = issuer(&supply, &mut row);
         for capacity in [
             PoolReadiness::ScaleFromZeroCapable,
             PoolReadiness::Blocked(BlockReason::Draining),
             PoolReadiness::Blocked(BlockReason::OverQuota),
             PoolReadiness::Blocked(BlockReason::Unschedulable),
         ] {
+            let mut row = Row::default();
+            let mut writer =
+                ClusterAdmission::new(&supply, &mut row, TimeDelta::seconds(30)).unwrap();
             writer
                 .observe(
                     pool(),
@@ -1233,6 +1431,8 @@ mod tests {
                 Err(ClusterError::Unavailable(_))
             ));
         }
+        let mut row = Row::default();
+        let mut writer = issuer(&supply, &mut row);
         writer
             .observe(
                 pool(),

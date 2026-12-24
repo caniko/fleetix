@@ -18,6 +18,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Maximum number of live tickets unless the caller overrides it.
 pub const DEFAULT_MAX_WAITERS: usize = 64;
 const DEFAULT_CLAIM_TTL: u64 = 90;
+const MAX_TELEMETRY_TTL_SECS: u64 = 300;
 
 /// Admission policy assigned to a host by the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,7 +500,7 @@ impl HostTelemetrySample {
         if self.boot_id.trim().is_empty() {
             return Err(ComputeError::InvalidSample("missing boot ID"));
         }
-        if !(1..=300).contains(&self.ttl_secs) {
+        if !(1..=MAX_TELEMETRY_TTL_SECS).contains(&self.ttl_secs) {
             return Err(ComputeError::InvalidSample(
                 "TTL must be in 1..=300 seconds",
             ));
