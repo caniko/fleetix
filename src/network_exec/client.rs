@@ -495,7 +495,8 @@ mod transport {
 
         #[test]
         fn missing_socket_reports_kind_and_endpoint() {
-            let dir = tempfile::tempdir().unwrap();
+            // TMPDIR may contain characters that require masking the whole endpoint.
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("daemon.sock");
             let err = NetworkExecClient::local(&path).inspect("vpn").unwrap_err();
             assert_eq!(err.code, Code::ControllerDisconnected);
@@ -507,7 +508,7 @@ mod transport {
 
         #[test]
         fn socket_diagnostic_redacts_key_material() {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("PrivateKey=secret");
             let err = NetworkExecClient::local(path).inspect("vpn").unwrap_err();
             assert_eq!(
