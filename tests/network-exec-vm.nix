@@ -189,6 +189,13 @@ in
       environment.systemPackages = [pkgs.iproute2 pkgs.nftables pkgs.acl pkgs.procps];
       networking.nameservers = ["127.0.0.1"];
       environment.etc."netns/vpn-test/resolv.conf".text = "nameserver 10.2.0.1\n";
+      # The host control endpoint must survive provider restarts and teardown.
+      networking.interfaces.lo.ipv4.addresses = [
+        {
+          address = "203.0.113.2";
+          prefixLength = 32;
+        }
+      ];
       services.fleetix.networkExec = {
         enable = true;
         inherit socketPath;
@@ -209,7 +216,6 @@ in
             RemainAfterExit = true;
           };
           script = ''
-            ip addr add 203.0.113.2/32 dev lo
             ip netns add vpn-test
             ip netns add peer
             ip link add left type veth peer name right
@@ -318,6 +324,11 @@ in
           machine.succeed("ip netns exec vpn-test nft delete table inet fleetix_netexec_isolation")
           unhealthy()
           machine.succeed("systemctl restart " + isolate, "systemctl restart " + isolate)
+          machine.succeed(execute + touch, "rm " + marker)
+
+      with subtest("Provider restart recreates the namespace and isolation"):
+          machine.succeed("systemctl restart vpn-test.service")
+          machine.wait_for_unit(isolate)
           machine.succeed(execute + touch, "rm " + marker)
 
       with subtest("Torn-down namespace never falls back to the host"):

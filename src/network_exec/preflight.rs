@@ -12,7 +12,8 @@ pub use redact::redact_sensitive_text;
 
 fn valid_name(name: &str) -> bool {
     let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    name.len() <= 32
+    // Linux permits 15 bytes including the "wg-" prefix.
+    name.len() <= 12
         && name.bytes().next().is_some_and(alphanumeric)
         && name.bytes().skip(1).all(|b| alphanumeric(b) || b == b'-')
 }
@@ -68,7 +69,7 @@ mod tests {
 
     #[test]
     fn resolves_only_public_profile_data() {
-        for name in ["0", "eu-1", &"a".repeat(32)] {
+        for name in ["0", "eu-1", &"a".repeat(12)] {
             let profile = resolve_vpn_profile(&topology(name), "node", name).unwrap();
             assert_eq!(
                 serde_json::to_value(profile).unwrap(),
@@ -84,7 +85,16 @@ mod tests {
     #[test]
     fn rejects_invalid_names_even_when_configured_and_unknown_lookups() {
         for name in [
-            "", "..", "a/b", "a b", "A", "-a", "a_b", "a\n", "é", &"a".repeat(33),
+            "",
+            "..",
+            "a/b",
+            "a b",
+            "A",
+            "-a",
+            "a_b",
+            "a\n",
+            "é",
+            &"a".repeat(13),
         ] {
             let error = resolve_vpn_profile(&topology(name), "node", name).unwrap_err();
             assert_eq!(error.code, NetworkExecErrorCode::ProfileUnknown);

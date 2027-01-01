@@ -136,11 +136,10 @@ fn check<P: Probes>(
     }
     report.dns_resolv_present = ns
         .resolv_conf(&profile.namespace)
-        .is_some_and(|text| has_nameserver(&text, &profile.dns_servers));
+        .is_some_and(|text| has_nameserver(&text, &profile.dns_servers, &ns, iface));
     if !report.dns_resolv_present {
-        failures.push(
-            "Namespace resolv.conf missing, unreadable or lacks a matching nameserver".into(),
-        );
+        failures
+            .push("Namespace resolv.conf lacks a configured nameserver routed via the VPN".into());
     }
     let tables = ns.query(&["nft", "-j", "list", "tables"]);
     report.isolation_table_loaded = tables
@@ -189,20 +188,27 @@ fn default_route(ns: &impl Probes, family: &str, iface: &str) -> Option<bool> {
     (main || routes.is_empty()).then_some(main)
 }
 
-fn has_nameserver(text: &str, servers: &[String]) -> bool {
-    text.lines().any(|line| {
-        let mut words = line
-            .split(['#', ';'])
-            .next()
-            .unwrap_or_default()
-            .split_ascii_whitespace();
-        if words.next() != Some("nameserver") {
+fn has_nameserver(text: &str, servers: &[String], ns: &impl Probes, iface: &str) -> bool {
+    // glibc ignores servers beyond MAXNS. Check the actual route, since
+    // a resolver may have a specific route even without an IPv6 default.
+    let resolvers = text.lines().filter_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        if words.next()? != "nameserver" {
+            return None;
+        }
+        let address = words.next()?.parse::<IpAddr>().ok()?;
+        let valid = words.next().is_none_or(|word| word.starts_with(['#', ';']));
+        Some((address, valid))
+    });
+    resolvers.take(3).any(|(address, valid)| {
+        if !valid || !servers.iter().any(|ip| ip.parse() == Ok(address)) {
             return false;
         }
-        let Some(address) = words.next().and_then(|ip| ip.parse::<IpAddr>().ok()) else {
-            return false;
-        };
-        words.next().is_none() && servers.iter().any(|ip| ip.parse() == Ok(address))
+        let family = if address.is_ipv4() { "-4" } else { "-6" };
+        let route = ns.query(&["ip", "-j", family, "route", "get", &address.to_string()]);
+        matches!(route.as_ref().and_then(Value::as_array).map(Vec::as_slice),
+            Some([route]) if route["dev"] == iface
+                && route.get("type").is_none_or(|kind| kind == "unicast"))
     })
 }
 
@@ -233,8 +239,30 @@ mod tests {
         fn query(&self, args: &[&str]) -> Option<Value> {
             let result = match args {
                 ["ip", "-j", "-d", "-s", "link", "show", "dev", "wg-eu"] => &self.links,
-                ["ip", "-j", "-4", "route", "show", "table", "all", "exact", "default"] => &self.v4,
-                ["ip", "-j", "-6", "route", "show", "table", "all", "exact", "default"] => &self.v6,
+                [
+                    "ip",
+                    "-j",
+                    "-4",
+                    "route",
+                    "show",
+                    "table",
+                    "all",
+                    "exact",
+                    "default",
+                ] => &self.v4,
+                [
+                    "ip",
+                    "-j",
+                    "-6",
+                    "route",
+                    "show",
+                    "table",
+                    "all",
+                    "exact",
+                    "default",
+                ] => &self.v6,
+                ["ip", "-j", "-4", "route", "get", "192.0.2.1"] => &self.v4,
+                ["ip", "-j", "-6", "route", "get", "2001:db8::1"] => &self.v6,
                 ["nft", "-j", "list", "tables"] => &self.tables,
                 _ => panic!("unexpected probe {args:?}"),
             };
@@ -256,7 +284,7 @@ mod tests {
             }]),
             v4: json!([{"dst": "default", "dev": "wg-eu", "table": "main"}]),
             v6: json!([]),
-            dns: Some("# generated\nnameserver 2001:0db8::1 ; secondary\n"),
+            dns: Some("# generated\nnameserver 192.0.2.1 ; primary\n"),
             tables: json!({"nftables": [
                 {"table": {"family": "inet", "name": "fleetix_netexec_isolation"}}
             ]}),
@@ -284,6 +312,7 @@ mod tests {
         let mut dual = healthy();
         dual.links[0]["operstate"] = json!("UP");
         dual.v6 = json!([{"dst": "default", "dev": "wg-eu"}]);
+        dual.dns = Some("nameserver 2001:0db8::1");
         let report = check(&profile(), |_| Some(dual));
         assert!(report.healthy && report.default_route_v6);
     }
@@ -302,7 +331,9 @@ mod tests {
             p.profile = name.into();
             p.namespace = namespace.into();
             p.interface = iface.into();
-            let report = check(&p, |_| -> Option<Snapshot> { panic!("opened invalid namespace") });
+            let report = check(&p, |_| -> Option<Snapshot> {
+                panic!("opened invalid namespace")
+            });
             assert!(!report.healthy && report.failure_reasons[0].contains("Invalid"));
         }
     }
@@ -357,6 +388,11 @@ mod tests {
             Some("# nameserver 192.0.2.1"),
             Some("nameserver 192.0.2.11"),
             Some("nameserver 192.0.2.1 invalid"),
+            Some("nameserver nonsense"),
+            Some("nameserver 2001:db8::1"),
+            Some(
+                "nameserver 192.0.2.2\nnameserver 192.0.2.3\nnameserver 192.0.2.4\nnameserver 192.0.2.1",
+            ),
         ] {
             rejected(Snapshot { dns, ..healthy() }, "resolv.conf");
         }
@@ -364,7 +400,6 @@ mod tests {
         no_dns.dns_servers.clear();
         let report = check(&no_dns, |_| Some(healthy()));
         assert!(!report.dns_resolv_present && !report.healthy);
-        assert!(!has_nameserver("nameserver nonsense", &profile().dns_servers));
     }
 
     #[test]
@@ -374,7 +409,13 @@ mod tests {
             json!({"nftables":[{"table":{"family":"ip","name":ISOLATION}}]}),
             json!({"nftables":[{"table":{"family":"inet","name":"other"}}]}),
         ] {
-            rejected(Snapshot { tables, ..healthy() }, "Isolation");
+            rejected(
+                Snapshot {
+                    tables,
+                    ..healthy()
+                },
+                "Isolation",
+            );
         }
     }
 
