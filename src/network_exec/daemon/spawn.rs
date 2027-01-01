@@ -231,23 +231,33 @@ pub(super) fn prepare(
     require_signal_permission()?;
     let cwd = CString::new(cwd.as_os_str().as_bytes())?;
     let net_path = format!("/var/run/netns/{}", profile.namespace);
-    let dns_path = format!("/etc/netns/{}/resolv.conf", profile.namespace);
+    let dns_path = CString::new(format!("/etc/netns/{}/resolv.conf", profile.namespace))?;
     let net = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&net_path)?;
-    let dns = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&dns_path)?;
+    // A bind source reached through /proc/self/fd would still belong to the
+    // original mount namespace after unshare. Pin a detached clone instead.
+    // SAFETY: dns_path is NUL-terminated and remains live through open_tree.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_open_tree,
+            libc::AT_FDCWD,
+            dns_path.as_ptr(),
+            libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: open_tree returned a new descriptor owned by this launch.
+    let dns = unsafe { File::from_raw_fd(i32::try_from(fd).unwrap()) };
     let host = fs::metadata("/proc/self/ns/net")?;
     let target = net.metadata()?;
     if (host.dev(), host.ino()) == (target.dev(), target.ino()) || !dns.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let source = CString::new(format!("/proc/self/fd/{}", dns.as_raw_fd()))?;
     let net_path = CString::new(net_path)?;
-    let dns_path = CString::new(dns_path)?;
     let mut launch = command(req)?;
     // SAFETY: the files and C strings live in the closure. After fork only
     // syscall wrappers and errno conversion run. Never allocate, log or unwind.
@@ -272,13 +282,18 @@ pub(super) fn prepare(
                 libc::MS_REC | libc::MS_PRIVATE,
                 std::ptr::null(),
             ))?;
-            checked(libc::mount(
-                source.as_ptr(),
+            // Attach the exact resolver checked above only to the private tree.
+            if libc::syscall(
+                libc::SYS_move_mount,
+                dns.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_FDCWD,
                 c"/etc/resolv.conf".as_ptr(),
-                std::ptr::null(),
-                libc::MS_BIND,
-                std::ptr::null(),
-            ))?;
+                libc::MOVE_MOUNT_F_EMPTY_PATH,
+            ) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
             checked(libc::setsid())?;
             // Preserve Rust's exec-error pipe up to exec, not beyond it.
             if libc::syscall(
