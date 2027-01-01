@@ -202,8 +202,7 @@ fn has_nameserver(text: &str, servers: &[String]) -> bool {
         let Some(address) = words.next().and_then(|ip| ip.parse::<IpAddr>().ok()) else {
             return false;
         };
-        words.next().is_none()
-            && (servers.is_empty() || servers.iter().any(|ip| ip.parse() == Ok(address)))
+        words.next().is_none() && servers.iter().any(|ip| ip.parse() == Ok(address))
     })
 }
 
@@ -361,8 +360,11 @@ mod tests {
         ] {
             rejected(Snapshot { dns, ..healthy() }, "resolv.conf");
         }
-        assert!(has_nameserver("nameserver 192.0.2.9", &[]));
-        assert!(!has_nameserver("nameserver nonsense", &[]));
+        let mut no_dns = profile();
+        no_dns.dns_servers.clear();
+        let report = check(&no_dns, |_| Some(healthy()));
+        assert!(!report.dns_resolv_present && !report.healthy);
+        assert!(!has_nameserver("nameserver nonsense", &profile().dns_servers));
     }
 
     #[test]

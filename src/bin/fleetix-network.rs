@@ -25,8 +25,8 @@ enum Cli {
     Inspect {
         #[arg(long, value_name = "NAME")]
         profile: String,
-        #[arg(long, default_value = DEFAULT_SOCKET, value_name = "PATH")]
-        socket: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
         /// Print the full health report as JSON.
         #[arg(long)]
         json: bool,
@@ -41,8 +41,8 @@ enum Cli {
         env: Vec<String>,
         #[arg(long, value_name = "DIR")]
         cwd: Option<PathBuf>,
-        #[arg(long, default_value = DEFAULT_SOCKET, value_name = "PATH")]
-        socket: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
         /// Emit all events as newline-delimited JSON on stdout.
         #[arg(long)]
         json_events: bool,
@@ -52,8 +52,8 @@ enum Cli {
     #[cfg(unix)]
     /// Bridge stdin/stdout to the daemon until either end closes.
     Proxy {
-        #[arg(long, default_value = DEFAULT_SOCKET, value_name = "PATH")]
-        socket: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
     },
     /// Serve the local network execution socket.
     Daemon {
@@ -228,6 +228,19 @@ fn proxy(path: &std::path::Path) -> io::Result<()> {
     rx.recv().map_err(io::Error::other)?
 }
 
+fn socket_path(explicit: Option<PathBuf>) -> Result<PathBuf, NetworkExecError> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+    match File::open("/etc/fleetix/network-exec.json") {
+        Ok(file) => serde_json::from_reader::<_, DaemonConfig>(file)
+            .map(|config| config.socket_path)
+            .map_err(|_| invalid("invalid daemon config")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DEFAULT_SOCKET.into()),
+        Err(_) => Err(invalid("cannot open daemon config")),
+    }
+}
+
 fn run(cli: Cli) -> Result<u8, NetworkExecError> {
     match cli {
         Cli::Inspect {
@@ -235,7 +248,7 @@ fn run(cli: Cli) -> Result<u8, NetworkExecError> {
             socket,
             json,
         } => {
-            let report = NetworkExecClient::local(socket).inspect(&profile)?;
+            let report = NetworkExecClient::local(socket_path(socket)?).inspect(&profile)?;
             if json {
                 json_line(&report).map_err(|_| invalid("cannot write inspection report"))?;
             } else {
@@ -280,11 +293,15 @@ fn run(cli: Cli) -> Result<u8, NetworkExecError> {
                 timeout_secs,
                 max_output_bytes: 1024 * 1024,
             };
-            execute(&NetworkExecClient::local(socket), request, json_events)
+            execute(
+                &NetworkExecClient::local(socket_path(socket)?),
+                request,
+                json_events,
+            )
         }
         #[cfg(unix)]
         Cli::Proxy { socket } => {
-            proxy(&socket).map_err(|_| NetworkExecError {
+            proxy(&socket_path(socket)?).map_err(|_| NetworkExecError {
                 code: Code::ControllerDisconnected,
                 message: "daemon proxy connection failed".to_owned(),
             })?;

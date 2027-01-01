@@ -3,7 +3,7 @@
   fleetixPackage,
 }: let
   python = "${pkgs.python3}/bin/python3";
-  socketPath = "/run/fleetix-network-exec/daemon.sock";
+  socketPath = "/run/fleetix-test/custom.sock";
   # The host and the far end of the tunnel deliberately answer the same address
   # differently. All negative probes also have a positive, unfiltered control.
   network = pkgs.writeText "network-fixture.py" ''
@@ -105,9 +105,19 @@
   # Use the wire protocol to distinguish an explicit Cancel from socket EOF.
   # Both processes ignore TERM so killing just the leader cannot pass.
   controller = pkgs.writeText "network-controller.py" ''
-    import json, os, socket, sys
+    import json, os, socket, subprocess, sys
 
     mode = sys.argv[1]
+    if mode == "proxy":
+        # Keep stdin open until the reply: EOF is controller disconnect.
+        with subprocess.Popen(["${fleetixPackage}/bin/fleetix-network", "proxy"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proxy:
+            proxy.stdin.write(b'{"type":"inspect","profile":"test"}\n')
+            proxy.stdin.flush()
+            reply = json.loads(proxy.stdout.readline())
+            assert reply["type"] == "inspect_result" and reply["healthy"], reply
+            assert proxy.wait(timeout=10) == 0
+        sys.exit(0)
     sock = socket.socket(socket.AF_UNIX)
     sock.settimeout(10)
     try:
@@ -181,6 +191,7 @@ in
       environment.etc."netns/vpn-test/resolv.conf".text = "nameserver 10.2.0.1\n";
       services.fleetix.networkExec = {
         enable = true;
+        inherit socketPath;
         package = fleetixPackage;
         operatorUser = "operator";
         profiles.test = {
@@ -282,6 +293,9 @@ in
           finally:
               machine.succeed("setfacl -b ${socketPath} ${builtins.dirOf socketPath}")
           machine.succeed(outsider + "denied")
+
+      with subtest("Remote proxy discovers the configured operator socket"):
+          machine.succeed(operator + "${python} ${controller} proxy", timeout=15)
 
       with subtest("WireGuard TCP, UDP, profile DNS and UID-specific shared-service isolation"):
           machine.wait_until_succeeds("${python} ${network} host")

@@ -72,8 +72,8 @@ mod transport {
     use std::time::{Duration, Instant};
 
     use super::{
-        AtomicBool, DEFAULT_SOCKET, DaemonEvent, NetworkExecClient, NetworkExecError,
-        NetworkExecEvidence, NetworkExecRequest, NetworkExecTarget, ProfileHealthReport,
+        AtomicBool, DaemonEvent, NetworkExecClient, NetworkExecError, NetworkExecEvidence,
+        NetworkExecRequest, NetworkExecTarget, ProfileHealthReport,
     };
     use crate::network_exec::{DaemonRequest, NetworkExecErrorCode as Code};
 
@@ -174,7 +174,8 @@ mod transport {
             .filter(|s| !s.is_empty() && !s.contains('\0'))
             .ok_or_else(|| NetworkExecError::unavailable("UTF-8 SSH bridge path"))?;
         // OpenSSH passes the remote command to the login shell as a single string.
-        // Only the bridge path is variable; workload argv and env never leave stdin.
+        // Let the bridge resolve the socket on its own host. Workload argv and
+        // environment never leave stdin.
         let quoted = bin.replace('\'', "'\\''");
         let mut command = Command::new("ssh");
         command
@@ -183,7 +184,7 @@ mod transport {
             .args(["-o", "ControlPath=none", "-o", "ForkAfterAuthentication=no"])
             .args(["-o", "StdinNull=no"])
             .args(["-l", user, "--", target])
-            .arg(format!("'{quoted}' proxy --socket '{DEFAULT_SOCKET}'"));
+            .arg(format!("'{quoted}' proxy"));
         Ok(command)
     }
 
@@ -714,10 +715,7 @@ mod transport {
                 .output()
                 .unwrap();
             assert!(output.status.success());
-            assert_eq!(
-                output.stdout,
-                format!("{path}\0proxy\0--socket\0{DEFAULT_SOCKET}\0").as_bytes()
-            );
+            assert_eq!(output.stdout, format!("{path}\0proxy\0").as_bytes());
         }
 
         #[test]

@@ -569,6 +569,26 @@ mod linux {
         }
 
         #[test]
+        fn long_lines_keep_the_requested_budget_and_redact_across_reads() {
+            let mut req = request(concat!(
+                "head -c 65536 /dev/zero | tr '\\000' a; ",
+                "head -c 65530 /dev/zero | tr '\\000' b >&2; ",
+                "printf ' PrivateKey = sensitive\\nnext\\n' >&2",
+            ));
+            req.max_output_bytes = 1024 * 1024;
+            let (mut peer, worker) = connect(policy(), healthy, &DaemonRequest::Exec(req));
+            assert!(matches!(event(&mut peer), DaemonEvent::Started { .. }));
+            let (out, err, evidence) = collect(&mut peer);
+            worker.join().unwrap();
+            assert_eq!(out, "a".repeat(65536));
+            assert_eq!(
+                err,
+                format!("{} PrivateKey = [REDACTED]\nnext\n", "b".repeat(65530))
+            );
+            assert!(!evidence.stdout_truncated && !evidence.stderr_truncated);
+        }
+
+        #[test]
         fn redacts_streams_and_argv_and_only_passes_safe_explicit_environment() {
             let mut req = request(concat!(
                 "printf '%s:%s:%s:%s:%s\\n' \"$LD_LIBRARY_PATH\" \"$EXPLICIT\" \"$LD_PRELOAD\" \"$API_TOKEN\" \"$HOME\"; ",

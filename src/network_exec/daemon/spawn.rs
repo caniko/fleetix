@@ -725,9 +725,9 @@ impl Pipe {
             self.line.extend_from_slice(part);
             if part.ends_with(b"\n") {
                 self.emit(&mut chunk, 0);
-            } else if self.line.len() >= 64 * 1024 {
-                // Withhold the trailing token: a key or PEM header could
-                // otherwise straddle the hard record bound.
+            } else if self.line.len() >= self.remaining.saturating_add(256) {
+                // Only truncate past the requested budget. Keep enough lookahead
+                // to redact a key or PEM header crossing the output boundary.
                 self.emit(&mut chunk, 256);
                 self.remaining = 0;
                 self.truncated = true;

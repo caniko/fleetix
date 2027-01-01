@@ -18,7 +18,7 @@
         description = "WireGuard interface required by the daemon's profile check.";
       };
       dnsServers = mkOption {
-        type = types.listOf (types.strMatching "([0-9]{1,3}\\.){3}[0-9]{1,3}|[0-9a-fA-F]*:[0-9a-fA-F:.]*");
+        type = types.nonEmptyListOf (types.strMatching "([0-9]{1,3}\\.){3}[0-9]{1,3}|[0-9a-fA-F]*:[0-9a-fA-F:.]*");
         description = "Literal IPv4 or IPv6 resolver addresses reachable through the VPN.";
       };
       netnsUnit = mkOption {
@@ -157,6 +157,8 @@ in {
       isSystemUser = true;
       group = cfg.workloadGroup;
     };
+    # The remote proxy reads the same public endpoint as the daemon, not its policy.
+    environment.etc."fleetix/network-exec.json".source = daemonConfig;
     systemd.tmpfiles.rules = ["d ${builtins.dirOf cfg.socketPath} 0700 ${cfg.operatorUser} - -"];
     systemd.services = lib.mapAttrs' isolate cfg.profiles // {
       fleetix-network-exec = {
