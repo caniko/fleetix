@@ -234,11 +234,26 @@ mod transport {
     // bridge needs a bounded fallback when the remote end stops responding.
     const SSH_CANCEL_GRACE: Duration = Duration::from_secs(5);
 
-    fn disconnected(_: io::Error) -> NetworkExecError {
-        error(
-            Code::ControllerDisconnected,
-            "network execution transport failed",
-        )
+    fn disconnected(message: impl Into<String>) -> NetworkExecError {
+        NetworkExecError {
+            code: Code::ControllerDisconnected,
+            message: message.into(),
+        }
+    }
+
+    fn start_ssh(mut command: Command) -> Result<(UnixStream, Child), NetworkExecError> {
+        let unavailable =
+            |err: io::Error| disconnected(format!("ssh_bridge_unavailable ({:?})", err.kind()));
+        // A socketpair gives both transports identical full-duplex I/O,
+        // including cancellable reads without a blocked reader thread.
+        let (local, remote) = UnixStream::pair().map_err(unavailable)?;
+        let input = remote.try_clone().map_err(unavailable)?;
+        let child = command
+            .stdin(Stdio::from(OwnedFd::from(input)))
+            .stdout(Stdio::from(OwnedFd::from(remote)))
+            .spawn()
+            .map_err(unavailable)?;
+        Ok((local, child))
     }
 
     fn retryable(err: &io::Error) -> bool {
@@ -269,22 +284,28 @@ mod transport {
             let opened = Instant::now();
             let (stream, child) = match target {
                 NetworkExecTarget::Local { socket_path } => {
-                    (connect_socket(socket_path).map_err(disconnected)?, None)
+                    let stream = connect_socket(socket_path).map_err(|err| {
+                        // Only display the character set allowed by networkExec.socketPath.
+                        let path = socket_path
+                            .to_str()
+                            .filter(|s| {
+                                s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+                            })
+                            .unwrap_or("[REDACTED]");
+                        disconnected(format!(
+                            "daemon_socket_unavailable ({:?}): {path}",
+                            err.kind()
+                        ))
+                    })?;
+                    (stream, None)
                 }
                 NetworkExecTarget::Ssh {
                     target,
                     user,
                     remote_bin,
                 } => {
-                    // A socketpair gives both transports identical full-duplex I/O,
-                    // including cancellable reads without a blocked reader thread.
-                    let (local, remote) = UnixStream::pair().map_err(disconnected)?;
-                    let input = remote.try_clone().map_err(disconnected)?;
-                    let child = ssh_command(target, user, remote_bin)?
-                        .stdin(Stdio::from(OwnedFd::from(input)))
-                        .stdout(Stdio::from(OwnedFd::from(remote)))
-                        .spawn()
-                        .map_err(|_| error(Code::SpawnFailed, "could not start SSH bridge"))?;
+                    let (local, child) = start_ssh(ssh_command(target, user, remote_bin)?)?;
                     (local, Some(child))
                 }
             };
@@ -301,15 +322,20 @@ mod transport {
                 frame: Vec::new(),
             };
             let stream = session.reader.get_ref();
-            stream.set_read_timeout(Some(POLL)).map_err(disconnected)?;
-            stream.set_write_timeout(Some(POLL)).map_err(disconnected)?;
+            stream
+                .set_read_timeout(Some(POLL))
+                .and_then(|()| stream.set_write_timeout(Some(POLL)))
+                .map_err(|_| disconnected("session_disconnected: setup"))?;
             Ok(session)
         }
 
         fn check_start(&self, token: &AtomicBool) -> Result<(), NetworkExecError> {
             check_cancel(token)?;
             if self.opened.elapsed() >= self.start_timeout {
-                return Err(error(Code::Timeout, "daemon did not respond before deadline"));
+                return Err(error(
+                    Code::Timeout,
+                    "daemon did not respond before deadline",
+                ));
             }
             Ok(())
         }
@@ -329,10 +355,9 @@ mod transport {
                     return Err(error(Code::Timeout, "request write timed out"));
                 }
                 match self.reader.get_ref().write(rest) {
-                    Ok(0) => return Err(error(Code::ControllerDisconnected, "connection closed")),
-                    Ok(n) => rest = &rest[n..],
                     Err(e) if retryable(&e) => {}
-                    Err(e) => return Err(disconnected(e)),
+                    Ok(0) | Err(_) => return Err(disconnected("session_disconnected: write")),
+                    Ok(n) => rest = &rest[n..],
                 }
             }
             Ok(())
@@ -360,10 +385,7 @@ mod transport {
                     self.check_start(token)?;
                 } else if let Some(sent) = self.cancelled_at {
                     if self.child.is_some() && sent.elapsed() >= SSH_CANCEL_GRACE {
-                        return Err(error(
-                            Code::ControllerDisconnected,
-                            "missing cancellation evidence",
-                        ));
+                        return Err(disconnected("session_disconnected: cancellation"));
                     }
                 } else if token.load(Ordering::Acquire) {
                     self.cancel();
@@ -372,15 +394,9 @@ mod transport {
                     Ok([]) if !self.frame.is_empty() => {
                         return Err(protocol("unterminated event frame"));
                     }
-                    Ok([]) => {
-                        return Err(error(
-                            Code::ControllerDisconnected,
-                            "missing terminal event",
-                        ));
-                    }
-                    Ok(buf) => buf,
                     Err(e) if retryable(&e) => continue,
-                    Err(e) => return Err(disconnected(e)),
+                    Ok([]) | Err(_) => return Err(disconnected("session_disconnected: read")),
+                    Ok(buf) => buf,
                 };
                 let end = buf.iter().position(|&b| b == b'\n');
                 let n = end.unwrap_or(buf.len());
@@ -475,6 +491,66 @@ mod transport {
                 "finished_at_unix":2,"duration_ms":900,
                 "stdout_truncated":false,"stderr_truncated":false
             })
+        }
+
+        #[test]
+        fn missing_socket_reports_kind_and_endpoint() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("daemon.sock");
+            let err = NetworkExecClient::local(&path).inspect("vpn").unwrap_err();
+            assert_eq!(err.code, Code::ControllerDisconnected);
+            assert_eq!(
+                err.message,
+                format!("daemon_socket_unavailable (NotFound): {}", path.display())
+            );
+        }
+
+        #[test]
+        fn socket_diagnostic_redacts_key_material() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("PrivateKey=secret");
+            let err = NetworkExecClient::local(path).inspect("vpn").unwrap_err();
+            assert_eq!(
+                err.message,
+                "daemon_socket_unavailable (NotFound): [REDACTED]"
+            );
+        }
+
+        #[test]
+        fn missing_ssh_reports_only_the_launch_error_kind() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut command = ssh_command("node", "operator", Path::new("private")).unwrap();
+            command.env("PATH", dir.path());
+            let err = start_ssh(command).unwrap_err();
+            assert_eq!(err.code, Code::ControllerDisconnected);
+            assert_eq!(err.message, "ssh_bridge_unavailable (NotFound)");
+        }
+
+        #[test]
+        fn closed_peer_before_request_is_a_session_disconnect() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("daemon.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let target = NetworkExecClient::local(path).target;
+            let session = Session::connect(&target, 0, Duration::from_secs(3)).unwrap();
+            drop(listener.accept().unwrap());
+            let request = DaemonRequest::Inspect {
+                profile: "vpn".into(),
+            };
+            let err = session.send(&request, &AtomicBool::new(false)).unwrap_err();
+            assert_eq!(err.code, Code::ControllerDisconnected);
+            assert_eq!(err.message, "session_disconnected: write");
+        }
+
+        #[test]
+        fn eof_after_started_is_a_session_disconnect() {
+            let err = with_daemon(
+                |peer, _| writeln!(peer.get_ref(), "{START}").unwrap(),
+                |client| client.exec_streaming(exec(), |_| {}, &AtomicBool::new(false)),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::ControllerDisconnected);
+            assert_eq!(err.message, "session_disconnected: read");
         }
 
         #[test]
