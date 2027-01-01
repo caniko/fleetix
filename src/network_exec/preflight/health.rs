@@ -249,7 +249,8 @@ mod tests {
                     "all",
                     "exact",
                     "default",
-                ] => &self.v4,
+                ]
+                | ["ip", "-j", "-4", "route", "get", "192.0.2.1"] => &self.v4,
                 [
                     "ip",
                     "-j",
@@ -260,9 +261,8 @@ mod tests {
                     "all",
                     "exact",
                     "default",
-                ] => &self.v6,
-                ["ip", "-j", "-4", "route", "get", "192.0.2.1"] => &self.v4,
-                ["ip", "-j", "-6", "route", "get", "2001:db8::1"] => &self.v6,
+                ]
+                | ["ip", "-j", "-6", "route", "get", "2001:db8::1"] => &self.v6,
                 ["nft", "-j", "list", "tables"] => &self.tables,
                 _ => panic!("unexpected probe {args:?}"),
             };

@@ -168,9 +168,8 @@ fn labeled_value(text: &str) -> Option<(&str, &str)> {
         });
         (inner, end.unwrap_or(inner.len()))
     } else {
-        let end = value.find(|c: char| {
-            c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ']' | '}')
-        });
+        let end = value
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ']' | '}'));
         (value, end.unwrap_or(value.len()))
     };
     (end > 0).then(|| (value, &value[end..]))

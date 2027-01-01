@@ -13,10 +13,10 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::linux::{error, Connection, Policy};
+use super::linux::{Connection, Policy, error};
 use crate::network_exec::{
-    preflight::redact_sensitive_text, DaemonEvent, NetworkExecError, NetworkExecErrorCode as Code,
-    NetworkExecEvidence, NetworkExecRequest, VpnExecProfile,
+    DaemonEvent, NetworkExecError, NetworkExecErrorCode as Code, NetworkExecEvidence,
+    NetworkExecRequest, VpnExecProfile, preflight::redact_sensitive_text,
 };
 
 pub(super) fn subreaper() -> io::Result<()> {
@@ -115,7 +115,7 @@ fn confine_group() -> io::Result<()> {
     let mut rules = [
         op(LOAD, 4, 0, 0), // seccomp_data.arch
         op(EQ, arch, 0, 5),
-        op(LOAD, 0, 0, 0), // seccomp_data.nr
+        op(LOAD, 0, 0, 0),            // seccomp_data.nr
         op(0x54, !0x4000_0000, 0, 0), // BPF_AND: strip the x32 syscall bit
         op(EQ, syscall(libc::SYS_setsid)?, 2, 0),
         op(EQ, syscall(libc::SYS_setpgid)?, 1, 0),

@@ -41,22 +41,26 @@
   policy = pkgs.writeText "fleetix-network-exec-profiles.json" (builtins.toJSON {
     max_timeout_secs = cfg.maxTimeoutSecs;
     kill_grace_ms = 500;
-    allowed_profiles = lib.mapAttrs (name: profile: {
-      inherit host;
-      inherit (profile) namespace interface;
-      profile = name;
-      dns_servers = profile.dnsServers;
-    }) cfg.profiles;
+    allowed_profiles =
+      lib.mapAttrs (name: profile: {
+        inherit host;
+        inherit (profile) namespace interface;
+        profile = name;
+        dns_servers = profile.dnsServers;
+      })
+      cfg.profiles;
   });
 
   isolate = name: profile: let
     unit = [profile.netnsUnit];
-    dnsRules = lib.concatMapStringsSep "\n" (server: let
-      family =
-        if lib.hasInfix ":" server
-        then "ip6"
-        else "ip";
-    in ''oifname "${profile.interface}" ${family} daddr ${server} meta l4proto { tcp, udp } th dport 53 accept'') profile.dnsServers;
+    dnsRules =
+      lib.concatMapStringsSep "\n" (server: let
+        family =
+          if lib.hasInfix ":" server
+          then "ip6"
+          else "ip";
+      in ''oifname "${profile.interface}" ${family} daddr ${server} meta l4proto { tcp, udp } th dport 53 accept'')
+      profile.dnsServers;
     # Replace just our table in one transaction. Never flush the provider's rules
     # or open an unfiltered interval for workloads already in the namespace.
     rules = pkgs.writeText "fleetix-netexec-${name}.nft" ''
@@ -160,42 +164,44 @@ in {
     # The remote proxy reads the same public endpoint as the daemon, not its policy.
     environment.etc."fleetix/network-exec.json".source = daemonConfig;
     systemd.tmpfiles.rules = ["d ${builtins.dirOf cfg.socketPath} 0700 ${cfg.operatorUser} - -"];
-    systemd.services = lib.mapAttrs' isolate cfg.profiles // {
-      fleetix-network-exec = {
-        description = "Fleetix VPN workload executor";
-        wantedBy = ["multi-user.target"];
-        after = ["systemd-tmpfiles-setup.service"];
-        path = [pkgs.iproute2 pkgs.nftables pkgs.util-linux];
-        # NixOS can allocate all three IDs at activation. Keep the resolved
-        # policy in a root-only directory, never in the operator's socket dir.
-        preStart = ''
-          operator=$(id -u ${cfg.operatorUser})
-          uid=$(id -u ${cfg.workloadUser})
-          gid=$(id -g ${cfg.workloadUser})
-          test "$uid" -ne "$operator"
-          test "$uid" -gt 0
-          test "$gid" -gt 0
-          ${lib.getExe pkgs.jq} --argjson operator "$operator" --argjson uid "$uid" --argjson gid "$gid" \
-            '. + {allowed_operator_uids: [$operator], workload_uid: $uid, workload_gid: $gid}' \
-            ${policy} > ${policyPath}
-        '';
-        serviceConfig = {
-          ExecStart = "${cfg.package}/bin/fleetix-network daemon --config ${daemonConfig}";
-          RuntimeDirectory = policyDir;
-          RuntimeDirectoryMode = "0700";
-          UMask = "0077";
-          KillMode = "control-group";
-          Restart = "on-failure";
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = [
-            "CAP_SYS_ADMIN" # Enter the VPN and bind its resolver in a private mount namespace.
-            "CAP_SETUID"
-            "CAP_SETGID"
-            "CAP_NET_ADMIN" # Verify the nftables table before every spawn.
-            "CAP_KILL" # Signal a process group running under the workload UID.
-          ];
+    systemd.services =
+      lib.mapAttrs' isolate cfg.profiles
+      // {
+        fleetix-network-exec = {
+          description = "Fleetix VPN workload executor";
+          wantedBy = ["multi-user.target"];
+          after = ["systemd-tmpfiles-setup.service"];
+          path = [pkgs.iproute2 pkgs.nftables pkgs.util-linux];
+          # NixOS can allocate all three IDs at activation. Keep the resolved
+          # policy in a root-only directory, never in the operator's socket dir.
+          preStart = ''
+            operator=$(id -u ${cfg.operatorUser})
+            uid=$(id -u ${cfg.workloadUser})
+            gid=$(id -g ${cfg.workloadUser})
+            test "$uid" -ne "$operator"
+            test "$uid" -gt 0
+            test "$gid" -gt 0
+            ${lib.getExe pkgs.jq} --argjson operator "$operator" --argjson uid "$uid" --argjson gid "$gid" \
+              '. + {allowed_operator_uids: [$operator], workload_uid: $uid, workload_gid: $gid}' \
+              ${policy} > ${policyPath}
+          '';
+          serviceConfig = {
+            ExecStart = "${cfg.package}/bin/fleetix-network daemon --config ${daemonConfig}";
+            RuntimeDirectory = policyDir;
+            RuntimeDirectoryMode = "0700";
+            UMask = "0077";
+            KillMode = "control-group";
+            Restart = "on-failure";
+            NoNewPrivileges = true;
+            CapabilityBoundingSet = [
+              "CAP_SYS_ADMIN" # Enter the VPN and bind its resolver in a private mount namespace.
+              "CAP_SETUID"
+              "CAP_SETGID"
+              "CAP_NET_ADMIN" # Verify the nftables table before every spawn.
+              "CAP_KILL" # Signal a process group running under the workload UID.
+            ];
+          };
         };
       };
-    };
   };
 }

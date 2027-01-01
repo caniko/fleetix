@@ -32,10 +32,10 @@ mod linux {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{spawn, DaemonConfig, NetworkExecError};
+    use super::{DaemonConfig, NetworkExecError, spawn};
     use crate::network_exec::{
-        preflight, DaemonEvent, DaemonRequest, NetworkExecErrorCode as Code, NetworkExecRequest,
-        ProfileHealthReport, VpnExecProfile,
+        DaemonEvent, DaemonRequest, NetworkExecErrorCode as Code, NetworkExecRequest,
+        ProfileHealthReport, VpnExecProfile, preflight,
     };
 
     #[derive(serde::Deserialize)]
