@@ -565,7 +565,7 @@ mod linux {
             assert!(evidence.stdout_truncated && evidence.stderr_truncated);
             assert_eq!(evidence.exit_code, Some(7));
             worker.join().unwrap();
-            assert!(peer.fill_buf().unwrap().is_empty());
+            assert_eq!(peer.fill_buf().unwrap(), b"");
         }
 
         #[test]
