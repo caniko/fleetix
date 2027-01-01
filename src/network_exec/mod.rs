@@ -55,6 +55,10 @@ pub struct VpnExecProfile {
 /// A missing isolation table always precludes execution. `None` means no known handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The wire report records independent probes, including simultaneous failures"
+)]
 pub struct ProfileHealthReport {
     pub profile: VpnExecProfile,
     pub netns_exists: bool,
@@ -184,6 +188,10 @@ impl std::error::Error for NetworkExecError {}
 /// Terminal record. Unix timestamps are seconds; duration uses a monotonic clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The wire format reports termination and per-stream truncation separately"
+)]
 pub struct NetworkExecEvidence {
     pub exec_id: String,
     pub host: String,

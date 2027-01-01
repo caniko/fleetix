@@ -130,6 +130,15 @@
       imports = [./modules/build-train.nix];
       fleetix.services.buildTrain.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.fleetixCrate;
     };
+    nixosModules.network-exec = {
+      lib,
+      pkgs,
+      ...
+    }: {
+      key = "fleetix.nixosModules.network-exec";
+      imports = [./modules/network-exec.nix];
+      services.fleetix.networkExec.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.fleetixCrate;
+    };
     homeModules.topology = import ./modules/topology.nix {fleetixLib = self.lib;};
     homeModules.trust-observer = import ./modules/trust-observer.nix;
     homeModules.mcp = {
@@ -269,6 +278,10 @@
           service-surfaces-module = assert import ./tests/service-surfaces-module.nix {inherit pkgs;}; pkgs.writeText "fleetix-service-surfaces-module" "paired service stacks and isolation verified\n";
           boot-operations-vm = import ./tests/boot-operations-vm.nix {inherit pkgs;};
           service-surfaces-vm = import ./tests/service-surfaces-vm.nix {
+            inherit pkgs;
+            fleetixPackage = self.packages.${system}.fleetixCrate;
+          };
+          network-exec-vm = import ./tests/network-exec-vm.nix {
             inherit pkgs;
             fleetixPackage = self.packages.${system}.fleetixCrate;
           };
