@@ -454,7 +454,7 @@ mod transport {
             NetworkExecRequest {
                 profile: "vpn".into(),
                 program: "tool".into(),
-                args: vec!["a\nb".into(), "".into()],
+                args: vec!["a\nb".into(), String::new()],
                 env: [("K".into(), "x=y".into())].into(),
                 cwd: Some("/tmp".into()),
                 timeout_secs: 30,

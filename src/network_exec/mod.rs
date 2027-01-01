@@ -216,17 +216,17 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    fn round_trip<T: for<'de> Deserialize<'de> + Serialize>(frame: Value) -> T {
-        let decoded = T::deserialize(&frame).unwrap();
-        assert_eq!(serde_json::to_value(&decoded).unwrap(), frame);
+    fn round_trip<T: for<'de> Deserialize<'de> + Serialize>(frame: &Value) -> T {
+        let decoded = T::deserialize(frame).unwrap();
+        assert_eq!(&serde_json::to_value(&decoded).unwrap(), frame);
         decoded
     }
 
     #[test]
     fn request_frames_keep_arguments_and_environment_separate() {
-        let inspect = round_trip::<DaemonRequest>(json!({"type":"inspect", "profile":"vpn"}));
+        let inspect = round_trip::<DaemonRequest>(&json!({"type":"inspect", "profile":"vpn"}));
         assert!(matches!(inspect, DaemonRequest::Inspect { .. }));
-        let exec = round_trip::<DaemonRequest>(json!({
+        let exec = round_trip::<DaemonRequest>(&json!({
             "type":"exec", "profile":"vpn", "program":"tool", "args":["two words", ""],
             "env":{"TOKEN":"sensitive"}, "cwd":"/tmp", "timeout_secs":30, "max_output_bytes":4096
         }));
@@ -236,7 +236,7 @@ mod tests {
         };
         assert_eq!(request.args, ["two words", ""]);
         assert_eq!(request.env["TOKEN"], "sensitive");
-        let cancel = round_trip::<DaemonRequest>(json!({"type":"cancel", "exec_id":"job"}));
+        let cancel = round_trip::<DaemonRequest>(&json!({"type":"cancel", "exec_id":"job"}));
         assert!(matches!(cancel, DaemonRequest::Cancel { .. }));
     }
 
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn inspection_preserves_failed_checks_without_credentials() {
-        let DaemonEvent::InspectResult(report) = round_trip(inspection()) else {
+        let DaemonEvent::InspectResult(report) = round_trip(&inspection()) else {
             panic!("expected an inspection result");
         };
         assert!(!report.healthy);
@@ -268,16 +268,16 @@ mod tests {
 
     #[test]
     fn execution_events_distinguish_streams_and_signal_termination() {
-        let started = round_trip::<DaemonEvent>(json!({
+        let started = round_trip::<DaemonEvent>(&json!({
             "type":"started", "exec_id":"job", "pid":42, "started_at_unix":100
         }));
         assert!(matches!(started, DaemonEvent::Started { .. }));
-        let stdout = round_trip::<DaemonEvent>(json!({"type":"stdout", "chunk":"one\ntwo"}));
+        let stdout = round_trip::<DaemonEvent>(&json!({"type":"stdout", "chunk":"one\ntwo"}));
         assert!(matches!(stdout, DaemonEvent::Stdout { .. }));
-        let stderr = round_trip::<DaemonEvent>(json!({"type":"stderr", "chunk":"diagnostic"}));
+        let stderr = round_trip::<DaemonEvent>(&json!({"type":"stderr", "chunk":"diagnostic"}));
         assert!(matches!(stderr, DaemonEvent::Stderr { .. }));
         for (timed_out, cancelled) in [(true, false), (false, true)] {
-            let DaemonEvent::Completed(evidence) = round_trip(json!({
+            let DaemonEvent::Completed(evidence) = round_trip(&json!({
                 "type":"completed", "exec_id":"job", "host":"node", "profile":"vpn",
                 "namespace":"ns", "interface":"wg0", "command":["tool", "[REDACTED]"],
                 "exit_code":null, "signal":15, "timed_out":timed_out, "cancelled":cancelled,
@@ -306,7 +306,7 @@ mod tests {
             (SpawnFailed, "spawn_failed"),
             (ProtocolError, "protocol_error"),
         ] {
-            let event = round_trip::<DaemonEvent>(json!({
+            let event = round_trip::<DaemonEvent>(&json!({
                 "type":"error", "code":name, "message":"denied"
             }));
             assert!(matches!(event, DaemonEvent::Error { code: actual, .. } if actual == code));
