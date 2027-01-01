@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
+mod cluster;
 mod management;
 mod publication;
 mod service_profiles;
@@ -57,7 +58,7 @@ impl ValidationReport {
             .filter(|issue| issue.severity == ValidationSeverity::Warning)
     }
 
-    fn error(
+    pub(crate) fn error(
         &mut self,
         code: impl Into<String>,
         path: Option<String>,
@@ -859,6 +860,7 @@ fn validate_proxy_endpoint(
 
 fn validate_supply(topology: &Topology, report: &mut ValidationReport) {
     let supply = &topology.supply;
+    supply.validate_clusters(report);
     let services = supply
         .runner_pools
         .iter()
