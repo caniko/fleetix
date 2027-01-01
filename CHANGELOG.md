@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Inspect VPN profiles and run commands in existing WireGuard namespaces with
+  `fleetix-network` or `fleetix::network_exec`. The `network-exec` NixOS module
+  restricts access to the configured operator and runs workloads as a separate user.
+
 ## [0.20.0] - 2026-12-23
 
 ### Added

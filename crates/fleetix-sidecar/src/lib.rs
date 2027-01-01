@@ -101,7 +101,7 @@ pub async fn write_with_cache(
             cache_options
                 .directory
                 .or_else(cache::default_dir)
-                .and_then(|dir| cache::key(path).ok().map(|key| (dir, key)))
+                .and_then(|dir| Some((dir, cache::key(path).ok()?)))
         } else {
             None
         };
